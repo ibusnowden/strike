@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# strike — multi-model agentic security review, on the pi agent loop.
+#
+# This is NOT a fork of pi. It runs the same installed pi with a different
+# config directory, which is enough to make it a separate product: pi's
+# config.js derives every user path from $PI_CODING_AGENT_DIR, so Strike gets
+# its own extensions, sessions, settings, models and themes, and pi's own
+# ~/.pi/agent is never read or written. Upgrading pi upgrades Strike for free.
+#
+# The panel is re-resolved on every launch rather than baked in. The inference
+# servers are SLURM jobs that land on a different node each resubmit, and the
+# current-*.env files are not cleaned up when a job ends -- so a host recorded
+# there can point at a machine that has been serving nothing for days. Wiring
+# to it fails as a connection error on the first turn, which reads like a Strike
+# bug rather than a job that needs resubmitting.
+set -euo pipefail
+
+STRIKE_ROOT="${STRIKE_ROOT:-/project/inniang/strike}"
+export STRIKE_HOME="${STRIKE_HOME:-$HOME/.strike}"
+export PI_CODING_AGENT_DIR="$STRIKE_HOME/agent"
+
+PI_CLI="${PI_CLI:-/home/inniang/.bun/install/global/node_modules/@earendil-works/pi-coding-agent/dist/cli.js}"
+BUN="${BUN:-/home/inniang/.bun/bin/bun}"
+PYTHON="${STRIKE_PYTHON:-/project/inniang/.venv/bin/python}"
+
+mkdir -p "$PI_CODING_AGENT_DIR/extensions" "$STRIKE_HOME/runs"
+
+# The extension lives in the repo and is symlinked in, so editing the repo edits
+# the running agent and `git status` stays meaningful.
+ln -sfn "$STRIKE_ROOT/extensions/strike" "$PI_CODING_AGENT_DIR/extensions/strike"
+
+# Resolve the model panel against endpoints that are actually live. A non-zero
+# exit means no model is usable at all; that is worth stopping for, because
+# every stage needs at least one.
+if ! "$PYTHON" "$STRIKE_ROOT/bin/wire_panel.py"; then
+    printf 'strike: no live model endpoint — every stage needs at least one.\n' >&2
+    printf '        Start one with, e.g.:\n' >&2
+    printf '          sbatch /project/inniang/inference/serve-llamacpp.sh glm-5.2\n' >&2
+    printf '          sbatch /project/inniang/inference/serve-llamacpp.sh deepseek-v4-flash\n' >&2
+    exit 1
+fi
+
+exec "$BUN" "$PI_CLI" "$@"

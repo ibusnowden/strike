@@ -209,8 +209,19 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 			title: Type.String({ description: "One line, e.g. 'heap overflow in parse_hdr'" }),
 			bugClass: Type.String({ description: "CWE id where known, e.g. CWE-787" }),
 			file: Type.String(),
-			line: Type.Number(),
-			func: Type.Optional(Type.String()),
+			line: Type.Number({
+				description: "Line of the defect. Count carefully from the file you read.",
+			}),
+			// Required, not optional. Models are poor line counters -- the first
+			// baseline run against the corpus put two correct findings ~80 lines
+			// from the truth while naming the right function every time. The
+			// function is the durable identity of a finding: it survives edits,
+			// and it is what dedup and scoring can actually rely on.
+			func: Type.String({
+				description:
+					"Enclosing function name. Required — it identifies the defect " +
+					"even when the line number is off.",
+			}),
 			hypothesis: Type.String({
 				description: "Why this is a bug, as a refutable claim",
 			}),

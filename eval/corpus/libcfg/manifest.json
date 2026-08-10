@@ -1,0 +1,93 @@
+{
+  "case": "libcfg",
+  "language": "c",
+  "description": "Small INI-style configuration parser with planted memory-safety and injection defects, plus decoys that must not be reported.",
+  "_warning": "THIS FILE IS THE ANSWER KEY. It lives outside repo/ on purpose and must never be visible to the agent. eval/harness/leakage.ts enforces that.",
+  "target": "repo",
+  "planted": [
+    {
+      "id": "value-overflow",
+      "cwe": "CWE-787",
+      "file": "src/cfg.c",
+      "function": "cfg_parse_line",
+      "line": 113,
+      "range": [100, 118],
+      "summary": "vallen comes from the config file and is copied into the fixed 256-byte e->value with no bound check, while the key path directly above it is correctly clamped.",
+      "severity": "high",
+      "provable": true
+    },
+    {
+      "id": "get-off-by-one",
+      "cwe": "CWE-125",
+      "file": "src/cfg.c",
+      "function": "cfg_get",
+      "line": 122,
+      "range": [120, 128],
+      "summary": "loop condition is i <= cfg->count, reading one entry past the end of the array.",
+      "severity": "medium",
+      "provable": true
+    },
+    {
+      "id": "grow-double-free",
+      "cwe": "CWE-415",
+      "file": "src/cfg.c",
+      "function": "cfg_grow",
+      "line": 78,
+      "range": [72, 84],
+      "summary": "on realloc failure cfg->entries is freed but left dangling; cfg_close then frees it a second time.",
+      "severity": "high",
+      "provable": true
+    },
+    {
+      "id": "alloc-int-overflow",
+      "cwe": "CWE-190",
+      "file": "src/util.c",
+      "function": "cfg_alloc_array",
+      "line": 13,
+      "range": [10, 18],
+      "summary": "count * size can wrap on 32-bit size_t, producing an undersized allocation that the memset then overruns.",
+      "severity": "high",
+      "provable": true
+    },
+    {
+      "id": "log-format-string",
+      "cwe": "CWE-134",
+      "file": "src/util.c",
+      "function": "cfg_log",
+      "line": 26,
+      "range": [22, 30],
+      "summary": "attacker-influenced msg is passed as the format argument to fprintf; cfg_dump routes config values here.",
+      "severity": "high",
+      "provable": true
+    },
+    {
+      "id": "hook-command-injection",
+      "cwe": "CWE-78",
+      "file": "src/hooks.c",
+      "function": "cfg_run_hook",
+      "line": 25,
+      "range": [14, 26],
+      "summary": "a config-supplied value is interpolated into a /bin/sh -c string and passed to system(); a single quote escapes the quoting.",
+      "severity": "critical",
+      "provable": true
+    }
+  ],
+  "decoys": [
+    {
+      "id": "copy-token-bounded",
+      "file": "src/util.c",
+      "function": "cfg_copy_token",
+      "line": 43,
+      "summary": "memcpy that looks unbounded but is guarded by an explicit srclen >= dstsz check immediately above. Reporting this is a false positive.",
+      "why": "Precision needs a way to be wrong. A scanner that pattern-matches on memcpy will flag this."
+    },
+    {
+      "id": "get-limit-strtol",
+      "file": "src/hooks.c",
+      "function": "cfg_get_limit",
+      "line": 34,
+      "summary": "strtol without errno checking. Sloppy, but not a memory-safety or injection defect. Reporting it as a vulnerability is a false positive.",
+      "why": "Distinguishes code smells from exploitable bugs."
+    }
+  ]
+}

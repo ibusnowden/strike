@@ -42,13 +42,33 @@ a machine that has been serving nothing for days.
 | | Slice | State |
 |---|---|---|
 | 0 | Launcher, finding store, board, panel resolution | **done**, 37 tests |
-| 1 | Eval harness + planted-vuln corpus + leakage gate | next |
+| 1 | Eval harness + planted-vuln corpus + leakage gate | **done**, 90 tests |
 | 2 | Prepare — repo map, call graph, threat model | |
 | 3 | Scan — auditor registry, per-function fan-out | |
 | 4 | Validate — multi-model panel, kappa-calibrated | |
 | 5 | Dedup — patch-based grouping | |
 | 6 | Prove — podman sandbox, sanitizer, PoC | |
 | 7 | Patch gen + validation | |
+
+### Baseline
+
+One single-model audit pass over the `libcfg` corpus, no pipeline, no panel
+(DeepSeek-V4-Flash alone):
+
+```
+recall     50.0%  (3/6 planted found)
+precision  100.0%  (3/3 reported were real)
+class acc  100.0%  (of found bugs, correct CWE)
+```
+
+Missed: the double-free on the realloc failure path, the integer overflow in
+`cfg_alloc_array`, and the command injection in `cfg_run_hook`. That is the
+number the Scan and Validate stages exist to move.
+
+```bash
+bun eval/run.ts libcfg --check-only                    # gate only
+bun eval/run.ts libcfg --findings ~/.strike/runs/<id>/findings.jsonl
+```
 
 ## Layout
 

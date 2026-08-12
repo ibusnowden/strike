@@ -136,7 +136,7 @@ here because every stage's value is a recall/precision claim.
 |---|---|---|
 | 0 | Launcher, extension skeleton, finding store + board | `strike` runs, findings persist across restarts |
 | 1 | Eval harness + planted-vuln corpus + **leakage gate** | 21/21-style planted set, 0 FP; leak gate provably fails a poisoned checkout |
-| 2 | Prepare: repo map, call graph, threat model | knowledge base built on a real repo, history truncated |
+| 2 | Prepare: repo map, call graph, threat model | knowledge base built on a real repo, history truncated; `/strike prepare` reports it |
 | 3 | Scan: auditor registry, per-function fan-out | finds the planted set |
 | 4 | Validate: multi-model panel, kappa-calibrated | FP rate drops; kappa reported, not raw agreement |
 | 5 | Dedup: patch-based grouping | duplicate classes collapse without losing distinct bugs |

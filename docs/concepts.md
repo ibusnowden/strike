@@ -92,7 +92,19 @@ pi agent loop  <--------  extensions/strike/index.ts
    +-- findings.ts         event log, fold, tally
    +-- board.ts            pinned board above the editor
    +-- panel.ts            role -> live model
-   +-- prepare/symbols.ts  function index (the unit of work for Scan)
+   +-- prepare/            the knowledge base (slice 2)
+       +-- index.ts         assemble the KB; truncate git history
+       +-- repomap.ts       what files exist, their language, entrypoints
+       +-- symbols.ts       function index (the unit of work for Scan)
+       +-- callgraph.ts     who calls whom, reachability from a main
+       +-- threat.ts        sink classifier -> per-function risk + CWE, ranked
+
+Prepare runs once per repo and produces the `units` Scan fans out over: every
+function, tagged with whether it is reachable from an entrypoint, which sinks
+its body touches, and a priority that sends a fixed audit budget where a human
+would look first. It is wired so the board's prepare stage goes `done` on
+session start (no model or network needed), and `/strike prepare` reports the
+summary.
 
 eval/
    +-- harness/leakage.ts  refuses to score a contaminated target

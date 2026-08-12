@@ -26,6 +26,7 @@ failing on the first turn.
 | `/strike` | usage |
 | `/strike list` | every finding with its state |
 | `/strike show <id>` | one finding in full: hypothesis, evidence, votes |
+| `/strike prepare` | summary of the knowledge base Build prepares for Scan |
 | `/strike panel` | which model plays which role, and every endpoint's status |
 
 ## Tools the model can call

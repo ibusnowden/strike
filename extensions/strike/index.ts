@@ -26,6 +26,7 @@ import {
 	type Stage,
 	type StageStatus,
 } from "./board.ts";
+import { prepareRepo, type PreparedRepo } from "./prepare/index.ts";
 import {
 	FindingStore,
 	type FindingState,
@@ -81,6 +82,7 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 	const stages: Record<Stage, StageStatus> = emptyStages();
 	let run: { meta: RunMeta; store: FindingStore } | undefined;
 	let panel: Panel | undefined;
+	let prepared: PreparedRepo | undefined;
 	let boardWidth = 100;
 
 	function board(ctx: ExtensionContext): void {
@@ -124,6 +126,25 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 			ctx.ui.notify(`strike: ${w}`, "warning");
 		}
 
+		// Prepare: build the knowledge base Scan fans out over. This is not
+		// gated on a model or a network — it is pure filesystem analysis — so at
+		// least one pipeline stage is real even when every model is down.
+		stages.prepare = { kind: "running", done: 0, total: 0 };
+		board(ctx);
+		try {
+			prepared = prepareRepo(ctx.cwd);
+			stages.prepare = { kind: "done" };
+			logStep("prepare", {
+				files: prepared.repomap.files.length,
+				units: prepared.units.length,
+				bands: prepared.threat.bands,
+				summary: prepared.summary,
+			});
+			for (const line of prepared.summary) ctx.ui.notify(`strike: ${line}`, "info");
+		} catch (err) {
+			stages.prepare = { kind: "failed", reason: String(err) };
+			ctx.ui.notify(`strike: Prepare failed: ${err}`, "error");
+		}
 		board(ctx);
 	});
 
@@ -172,6 +193,12 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 				return;
 			}
 
+			if (sub === "prepare") {
+				const p = prepared ?? (prepared = prepareRepo(ctx.cwd));
+				ctx.ui.notify(p.summary.join("\n"), "info");
+				return;
+			}
+
 			if (sub === "panel") {
 				const lines = Object.entries(panel?.assignments ?? {}).map(
 					([r, m]) => `  ${r}: ${m}`,
@@ -186,7 +213,7 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 				return;
 			}
 
-			ctx.ui.notify("usage: /strike [list|show <id>|panel]", "info");
+			ctx.ui.notify("usage: /strike [list|show <id>|panel|prepare]", "info");
 		},
 	});
 

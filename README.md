@@ -51,7 +51,7 @@ there can point at a machine that has been serving nothing for days.
 |---|---|---|
 | 0 | Launcher, finding store, board, panel resolution | done, 37 tests |
 | 1 | Eval harness, planted corpus, leakage gate | done, 90 tests |
-| 2 | Prepare: repo map, symbol index, call graph, threat model | in progress |
+| 2 | Prepare: repo map, symbol index, call graph, threat model | done, 141 tests |
 | 3 | Scan: auditor registry, per-function fan-out | |
 | 4 | Validate: multi-model panel, kappa calibrated | blocked on a second model |
 | 5 | Dedup: patch-based grouping | |
@@ -83,7 +83,13 @@ extensions/strike/
   findings.ts           the central object: append-only event log plus fold
   board.ts              pinned board (pure, no terminal needed to test)
   panel.ts              role to model resolution
-  prepare/symbols.ts    function index: the unit of work for Scan
+  prepare/
+    index.ts            orchestration: assemble the KB, truncate history
+    symbols.ts          function index: the exact unit Scan fans out over
+    repomap.ts          file discovery, language classification, entrypoints
+    callgraph.ts        who calls whom, and what is reachable from a main
+    threat.ts           sink classifier -> per-function risk + CWE, ranked
+  prepare/ -> /strike prepare (reports the KB summary) and the board stage
 eval/
   corpus/libcfg/        planted-vulnerability corpus, answer key outside the tree
   harness/leakage.ts    refuses to score a run whose answer was reachable

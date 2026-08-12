@@ -75,7 +75,7 @@ const PY_SINKS: Sink[] = [
 	{ id: "eval", cwe: "CWE-95", risk: "high", re: /\b(eval|exec|execfile)\s*\(/i, note: "evaluation of dynamic code" },
 	{ id: "unpickle", cwe: "CWE-502", risk: "high", re: /\b(pickle\.loads|pickle\.load|marshal\.loads?|yaml\.load)\b/i, note: "unsafe deserialization" },
 	{ id: "sqli", cwe: "CWE-89", risk: "high", re: /\b(?:sqlite3|psycopg2|MySQLdb)\b|\.execute\s*\(/i, note: "DB execute; a string-built query is injectable" },
-	{ id: "path", cwe: "CWE-22", risk: "low", re: /\b(open|os\.\.path\.join|Path)\s*\(/i, note: "file access; attacker path could escape sandbox" },
+	{ id: "path", cwe: "CWE-22", risk: "low", re: /\b(open|os\.path\.join|Path)\s*\(/i, note: "file access; attacker path could escape sandbox" },
 ];
 
 const SINK_TABLE: Record<Language, Sink[] | undefined> = {

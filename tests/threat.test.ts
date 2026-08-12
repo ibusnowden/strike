@@ -33,6 +33,15 @@ describe("scanSinks", () => {
 		expect(scanSinks("python", "memcpy(a,b,c)")).toEqual([]);
 	});
 
+	test("Python: os.path.join is a path sink (regression: doubled dot)", () => {
+		const hits = scanSinks("python", "open(os.path.join(base, name), 'r')");
+		expect(hits.some((h) => h.id === "path")).toBe(true);
+	});
+
+	test("a bare .execute( is a sql sink", () => {
+		expect(scanSinks("python", "cursor.execute(query)").some((h) => h.id === "sqli")).toBe(true);
+	});
+
 	test("an unknown language has no sinks, truthfully", () => {
 		expect(scanSinks("unknown", "system(buf)")).toEqual([]);
 	});

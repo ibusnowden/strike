@@ -33,10 +33,22 @@ import {
 	type Verdict,
 } from "./findings.ts";
 import { Panel } from "./panel.ts";
+import { AUDITORS } from "./scan/auditors.ts";
+import {
+	buildQueue,
+	formatScanReport,
+	parseScanArgs,
+	runScan,
+} from "./scan/index.ts";
+import { createPiSession } from "./scan/session.ts";
 
-const AGENT_DIR =
+// Read when used rather than at import time. A module-level constant is
+// resolved the instant the file is imported, which makes both of these
+// impossible to point somewhere else -- and the launcher sets them, so a test
+// that wants a scratch config dir has no way in.
+const agentDir = (): string =>
 	process.env.PI_CODING_AGENT_DIR ?? `${process.env.HOME ?? ""}/.strike/agent`;
-const STRIKE_HOME =
+const strikeHome = (): string =>
 	process.env.STRIKE_HOME ?? `${process.env.HOME ?? ""}/.strike`;
 
 /** Session entry type for the trajectory log (training data, later). */
@@ -59,7 +71,7 @@ interface RunMeta {
  */
 function openRun(cwd: string): { meta: RunMeta; store: FindingStore } {
 	const id = cwd.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^_+/, "");
-	const dir = join(STRIKE_HOME, "runs", id);
+	const dir = join(strikeHome(), "runs", id);
 	mkdirSync(dir, { recursive: true });
 
 	const metaPath = join(dir, "run.json");
@@ -84,6 +96,8 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 	let panel: Panel | undefined;
 	let prepared: PreparedRepo | undefined;
 	let boardWidth = 100;
+	let scanning = false;
+	let scanAbort: AbortController | undefined;
 
 	function board(ctx: ExtensionContext): void {
 		if (!run) return;
@@ -113,7 +127,7 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 		run = openRun(ctx.cwd);
 
 		try {
-			panel = await Panel.load(AGENT_DIR);
+			panel = await Panel.load(agentDir());
 		} catch (err) {
 			ctx.ui.notify(`strike: could not load the model panel: ${err}`, "error");
 		}
@@ -199,6 +213,22 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 				return;
 			}
 
+			if (sub === "auditors") {
+				const lines = AUDITORS.map(
+					(a) =>
+						`  ${a.name.padEnd(11)} ${a.langs.join("/")}  ` +
+						`${a.universal ? "every function" : `sinks: ${a.sinks.join(", ")}`}\n` +
+						`              ${a.summary}`,
+				);
+				ctx.ui.notify(["auditors:", ...lines].join("\n"), "info");
+				return;
+			}
+
+			if (sub === "scan") {
+				await scan(rest, ctx);
+				return;
+			}
+
 			if (sub === "panel") {
 				const lines = Object.entries(panel?.assignments ?? {}).map(
 					([r, m]) => `  ${r}: ${m}`,
@@ -213,9 +243,131 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 				return;
 			}
 
-			ctx.ui.notify("usage: /strike [list|show <id>|panel|prepare]", "info");
+			ctx.ui.notify(
+				"usage: /strike [list|show <id>|panel|prepare|auditors|scan]\n" +
+					"  scan [--limit N] [--auditor NAME] [--unit KEY] [--concurrency N]\n" +
+					"       [--resume] [--dry-run]",
+				"info",
+			);
 		},
 	});
+
+	/**
+	 * Run the Scan stage.
+	 *
+	 * Everything expensive is gated on a check that would otherwise fail deep
+	 * inside a worker, one function at a time, hundreds of times: no run, no
+	 * knowledge base, no model. A scan that discovers on job 1 that the endpoint
+	 * is dead should say so once and stop, not emit 900 identical errors.
+	 */
+	async function scan(argv: string[], ctx: ExtensionContext): Promise<void> {
+		if (!run) return;
+		if (scanning) {
+			ctx.ui.notify("strike: a scan is already running (esc to abort)", "warning");
+			return;
+		}
+
+		const args = parseScanArgs(argv);
+		for (const u of args.unknown) {
+			ctx.ui.notify(`strike: ${u}`, "warning");
+		}
+		if (args.unknown.length > 0) return;
+
+		const kb = prepared ?? (prepared = prepareRepo(ctx.cwd));
+
+		if (kb.units.length === 0) {
+			ctx.ui.notify(
+				"strike: Prepare indexed no functions, so there is nothing to scan. " +
+					"That is a Prepare problem, not a clean repo — check /strike prepare.",
+				"error",
+			);
+			return;
+		}
+
+		const jobs = buildQueue(kb.units, {
+			limit: args.limit,
+			auditors: args.auditors,
+			units: args.units,
+			skip: args.resume ? run.store.scannedPairs() : undefined,
+		});
+
+		if (args.dryRun) {
+			const lines = jobs.map(
+				(j) =>
+					`  ${j.auditor.name.padEnd(11)} ${j.unit.file}:${j.unit.name} ` +
+					`(${j.unit.maxRisk}, prio ${j.unit.priority})`,
+			);
+			ctx.ui.notify(
+				[`scan would run ${jobs.length} pass(es):`, ...lines.slice(0, 60)].join("\n"),
+				"info",
+			);
+			return;
+		}
+
+		if (jobs.length === 0) {
+			ctx.ui.notify("strike: nothing to scan with those filters", "warning");
+			return;
+		}
+
+		const model = panel?.model("auditor");
+		if (!model) {
+			ctx.ui.notify(
+				"strike: no auditor model is live, so Scan cannot run. /strike panel " +
+					"shows what resolved; relaunch strike once a server is up.",
+				"error",
+			);
+			return;
+		}
+
+		scanning = true;
+		scanAbort = new AbortController();
+		stages.scan = { kind: "running", done: 0, total: jobs.length };
+		board(ctx);
+		ctx.ui.notify(
+			`strike: scanning ${jobs.length} pass(es) with ` +
+				`${panel?.assignments.auditor ?? "?"}`,
+			"info",
+		);
+
+		try {
+			const report = await runScan({
+				prepared: kb,
+				store: run.store,
+				modelId: panel?.assignments.auditor ?? "unknown",
+				model,
+				agentDir: agentDir(),
+				ctx,
+				createSession: createPiSession,
+				limit: args.limit,
+				auditors: args.auditors,
+				units: args.units,
+				concurrency: args.concurrency ?? panel?.slots("auditor") ?? 1,
+				resume: args.resume,
+				signal: scanAbort.signal,
+				onProgress: (done, total, label) => {
+					stages.scan = { kind: "running", done, total };
+					ctx.ui.setStatus("strike", `scan ${done}/${total}  ${label}`);
+					board(ctx);
+				},
+			});
+
+			stages.scan = report.aborted
+				? { kind: "failed", reason: "aborted" }
+				: { kind: "done" };
+			logStep("scan", report);
+			for (const line of formatScanReport(report)) {
+				ctx.ui.notify(`strike: ${line}`, report.failures.length ? "warning" : "info");
+			}
+		} catch (err) {
+			stages.scan = { kind: "failed", reason: String(err) };
+			ctx.ui.notify(`strike: Scan failed: ${err}`, "error");
+		} finally {
+			scanning = false;
+			scanAbort = undefined;
+			ctx.ui.setStatus("strike", "");
+			board(ctx);
+		}
+	}
 
 	// -----------------------------------------------------------------------
 	// Tools
@@ -346,6 +498,10 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", async () => {
+		// Stop handing out new passes. Findings and coverage from the passes that
+		// already finished are on disk, so a scan killed halfway is resumable
+		// rather than lost.
+		scanAbort?.abort();
 		run = undefined;
 		panel = undefined;
 	});

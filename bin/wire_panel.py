@@ -104,6 +104,30 @@ def probe(base_url: str) -> tuple[bool, list[str]]:
         return False, []
 
 
+def probe_slots(base_url: str) -> int | None:
+    """How many requests this server can serve CONCURRENTLY, or None if unknown.
+
+    Scan fans out one sub-agent per function, and the tempting default is to run
+    a handful at once. On these servers that is wrong: llama.cpp is launched with
+    --parallel N and reports it as total_slots, and the DeepSeek server is
+    currently N=1. Requests beyond the slot count do not run in parallel, they
+    queue -- so a concurrency of 8 would buy no wall-clock at all while making
+    every request eight times more likely to sit behind a slow one and time out.
+
+    Measuring it here means the fan-out width is a fact about the deployment
+    rather than a number somebody picked, and it starts being right on its own
+    the day a multi-slot server is wired in.
+    """
+    root = base_url[: -len("/v1")] if base_url.endswith("/v1") else base_url
+    try:
+        with urllib.request.urlopen(f"{root}/props", timeout=PROBE_TIMEOUT_S) as r:
+            payload = json.loads(r.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    slots = payload.get("total_slots")
+    return slots if isinstance(slots, int) and slots > 0 else None
+
+
 def discover() -> list[dict]:
     """Every endpoint we know about, annotated with whether it is usable."""
     found: list[dict] = []
@@ -141,6 +165,7 @@ def discover() -> list[dict]:
                 "job_live": job_live,
                 "status": status,
                 "models": models,
+                "slots": probe_slots(base_url) if reachable else None,
                 "context": int(env.get("CONTEXT_LENGTH", DEFAULT_SERVER_CONTEXT)),
                 "source": str(env_file),
             }

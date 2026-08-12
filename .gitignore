@@ -2,3 +2,7 @@ node_modules/
 *.log
 __pycache__/
 .tmp/
+
+# Scan output: a run artifact, not source. It also changes on every run against
+# a live model, so committing it would make the diff meaningless.
+eval/runs/

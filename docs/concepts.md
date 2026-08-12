@@ -1,6 +1,6 @@
 # Concepts
 
-Four ideas explain most of Strike.
+Five ideas explain most of Strike.
 
 ## 1. The finding is the central object
 
@@ -80,6 +80,54 @@ chance and correctly calls it zero.
 
 Anything reporting panel agreement uses kappa.
 
+## 5. An auditor is a bug class plus the discipline that class needs
+
+Scan does not ask a model to "find security bugs in this function". The baseline
+did exactly that and found 3 of 6 planted bugs, and the three it missed were
+each a different *kind* of reasoning: error-path lifetime tracking, size
+arithmetic, and taint reaching a shell. One prompt covering all three gets one
+shallow pass at each.
+
+So an auditor is a specific checklist with a turn budget and a tool allowlist:
+
+| Auditor | Runs on | Looks for |
+|---|---|---|
+| `memory` | every C function | out-of-bounds, off-by-one, bound arithmetic |
+| `lifetime` | functions that free or allocate | double free, UAF, dangling on error paths |
+| `arithmetic` | functions that allocate, copy or parse numbers | overflow, truncation, sign errors in sizes |
+| `injection` | functions that exec, format, query or deserialize | command, format-string, SQL, code injection |
+| `dataflow` | every Python function | untrusted input reaching a dangerous operation |
+
+Specialists are gated on the sinks Prepare already found, which puts the
+expensive passes where the sink table says the danger is.
+
+**But sink-gating alone is a trap**, and the corpus is the proof. The planted
+off-by-one in `cfg_get` (`i <= cfg->count`) touches no sink at all: its threat
+priority is 0 and it sorts dead last. A purely sink-driven fan-out would reach it
+never, and the miss would be invisible — the run would report full coverage of
+everything it had decided was worth covering. That is why one auditor per
+language is *universal* and runs on every function regardless. The sink table
+decides where extra effort goes; it is not allowed to decide where we look.
+
+Two things follow from a per-function unit of work:
+
+- **The auditor must be able to see its neighbours**, in both directions. A
+  bound enforced in the only caller makes a local "unchecked length" a false
+  positive; a pointer left dangling here becomes a double free only somewhere
+  else. Two of the three baseline misses were interprocedural in exactly this
+  way.
+- **Callers and callees are not enough.** `cfg_grow` leaves `cfg->entries`
+  dangling and `cfg_close` frees it again, and the two functions have no call
+  edge between them in either direction — they are related only by the field
+  they share. Hence `strike_search`, which finds relationships the call graph
+  cannot express.
+
+Coverage is recorded per (function, auditor) pair, whether or not it produced a
+finding, because "audited and clean" and "never audited" are different facts and
+only one of them is a result. Failed passes are recorded too but do **not** count
+as coverage, so a dead endpoint mid-run becomes a retry rather than a permanent
+blind spot in a report that claims to have looked everywhere.
+
 ## How the pieces fit
 
 ```
@@ -93,11 +141,17 @@ pi agent loop  <--------  extensions/strike/index.ts
    +-- board.ts            pinned board above the editor
    +-- panel.ts            role -> live model
    +-- prepare/            the knowledge base (slice 2)
-       +-- index.ts         assemble the KB; truncate git history
-       +-- repomap.ts       what files exist, their language, entrypoints
-       +-- symbols.ts       function index (the unit of work for Scan)
-       +-- callgraph.ts     who calls whom, reachability from a main
-       +-- threat.ts        sink classifier -> per-function risk + CWE, ranked
+   |   +-- index.ts         assemble the KB; truncate git history
+   |   +-- repomap.ts       what files exist, their language, entrypoints
+   |   +-- symbols.ts       function index (the unit of work for Scan)
+   |   +-- callgraph.ts     who calls whom, reachability from a main
+   |   +-- threat.ts        sink classifier -> per-function risk + CWE, ranked
+   +-- scan/               the fan-out (slice 3)
+       +-- auditors.ts      the registry: bug class -> checklist, budget, gating
+       +-- view.ts          numbered source, neighbours, search, the task prompt
+       +-- worker.ts        one auditor x one function as a nested pi session
+       +-- session.ts       the real createAgentSession factory (the test seam)
+       +-- index.ts         queue, concurrency, resume, the scan report
 
 Prepare runs once per repo and produces the `units` Scan fans out over: every
 function, tagged with whether it is reachable from an entrypoint, which sinks
@@ -110,7 +164,18 @@ eval/
    +-- harness/leakage.ts  refuses to score a contaminated target
    +-- harness/score.ts    recall, precision, kappa
    +-- run.ts              gate first, then score
+   +-- scan.ts             gate, scan, then score — headless
 ```
+
+Scan is where pi's missing task layer gets built. pi ships no task, plan or
+subagent tool, so the tool allowlist, the turn budget, the stop condition and the
+shared state are all Strike's. A pass is a nested `createAgentSession` with
+`noTools: "all"` and exactly four custom tools, none of which writes or executes
+anything; the budget is enforced by counting `turn_start` and calling
+`session.abort()`, because nothing in pi does that for you. Tools are built fresh
+per pass rather than registered once — a single tool reading a mutable "current
+job" would misattribute findings the moment two passes overlap, and a finding
+filed against the wrong function is invisible in the output.
 
 ## Why the board is pinned
 

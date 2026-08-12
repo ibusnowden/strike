@@ -62,6 +62,18 @@ export interface ScoreResult {
 	missed: PlantedVuln[];
 	/** Findings that matched nothing planted — candidate false positives. */
 	unmatched: Finding[];
+	/**
+	 * Findings that point at a planted bug already credited to another finding.
+	 *
+	 * These are CORRECT claims, so they are not false positives, and counting
+	 * them as such was actively misleading once Scan started running several
+	 * auditors over the same function: the corpus's double free is legitimately
+	 * found by the memory, lifetime and arithmetic auditors, and scoring two of
+	 * those three as errors reports a precision collapse caused by the system
+	 * working. Collapsing them is Dedup's job (slice 5); until that stage exists,
+	 * the redundancy is reported as its own number rather than blamed on Scan.
+	 */
+	duplicates: Array<{ planted: PlantedVuln; finding: Finding }>;
 	/** Unmatched findings that landed on a known decoy: FPs we predicted. */
 	hitDecoys: Array<{ decoy: Decoy; finding: Finding }>;
 	recall: number;
@@ -139,7 +151,16 @@ export function score(findings: Finding[], manifest: Manifest): ScoreResult {
 		// A planted bug is found once. Three findings on the same defect are one
 		// hit and two duplicates — crediting each would let a scanner inflate
 		// recall by restating itself, which is exactly what Dedup exists to stop.
-		const hit = findings.find((f) => !usedFindings.has(f.id) && isMatch(f, p));
+		//
+		// Which one gets the credit decides class accuracy, so it is chosen rather
+		// than taken in store order: if ANY finding on this bug named the right
+		// CWE, the system did identify the class. Crediting an arbitrary one made
+		// class accuracy a coin flip over which auditor happened to write first —
+		// the format string is found by both `memory` (as CWE-787) and `injection`
+		// (as CWE-134), and only one of those is the right answer.
+		const candidates = findings.filter((f) => !usedFindings.has(f.id) && isMatch(f, p));
+		const hit =
+			candidates.find((f) => sameClass(f.bugClass, p.cwe)) ?? candidates[0];
 		if (hit) {
 			usedFindings.add(hit.id);
 			matched.push({ planted: p, finding: hit, classMatch: sameClass(hit.bugClass, p.cwe) });
@@ -148,7 +169,16 @@ export function score(findings: Finding[], manifest: Manifest): ScoreResult {
 		}
 	}
 
-	const unmatched = findings.filter((f) => !usedFindings.has(f.id));
+	// Split what is left into "correct but redundant" and "points at nothing
+	// planted". Only the second is a false positive.
+	const duplicates: Array<{ planted: PlantedVuln; finding: Finding }> = [];
+	const unmatched: Finding[] = [];
+	for (const f of findings) {
+		if (usedFindings.has(f.id)) continue;
+		const dupeOf = manifest.planted.find((p) => isMatch(f, p));
+		if (dupeOf) duplicates.push({ planted: dupeOf, finding: f });
+		else unmatched.push(f);
+	}
 
 	const hitDecoys: Array<{ decoy: Decoy; finding: Finding }> = [];
 	for (const d of manifest.decoys ?? []) {
@@ -164,12 +194,27 @@ export function score(findings: Finding[], manifest: Manifest): ScoreResult {
 	const recall = manifest.planted.length
 		? matched.length / manifest.planted.length
 		: 0;
-	const precision = findings.length ? matched.length / findings.length : 0;
+	// The share of findings that point at a real bug. A duplicate of a real bug
+	// belongs in the numerator: it is a true statement about the code, and the
+	// question precision answers is "if Strike tells me something, how often is
+	// it true?" -- not "how often is it also novel?".
+	const precision = findings.length
+		? (matched.length + duplicates.length) / findings.length
+		: 0;
 	const classAccuracy = matched.length
 		? matched.filter((m) => m.classMatch).length / matched.length
 		: 0;
 
-	return { matched, missed, unmatched, hitDecoys, recall, precision, classAccuracy };
+	return {
+		matched,
+		missed,
+		unmatched,
+		duplicates,
+		hitDecoys,
+		recall,
+		precision,
+		classAccuracy,
+	};
 }
 
 /**
@@ -215,9 +260,22 @@ export function formatScore(r: ScoreResult, m: Manifest): string {
 	const lines = [
 		`case ${m.case} (${m.language})`,
 		`  recall     ${pct(r.recall)}  (${r.matched.length}/${m.planted.length} planted found)`,
-		`  precision  ${pct(r.precision)}  (${r.matched.length}/${r.matched.length + r.unmatched.length} reported were real)`,
+		`  precision  ${pct(r.precision)}  (${r.matched.length + r.duplicates.length}/${
+			r.matched.length + r.duplicates.length + r.unmatched.length
+		} reported were real)`,
 		`  class acc  ${pct(r.classAccuracy)}  (of found bugs, correct CWE)`,
 	];
+
+	if (r.duplicates.length) {
+		// Not an error, but not free either: each one costs a panel review until
+		// Dedup lands.
+		const by = new Map<string, number>();
+		for (const d of r.duplicates) by.set(d.planted.id, (by.get(d.planted.id) ?? 0) + 1);
+		lines.push(
+			`  duplicates ${r.duplicates.length} (correct, but restated: ` +
+				`${[...by].map(([id, n]) => `${id} x${n + 1}`).join(", ")}) — Dedup's job`,
+		);
+	}
 
 	if (r.missed.length) {
 		lines.push("  missed:");

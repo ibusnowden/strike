@@ -170,3 +170,60 @@ describe("tally groups by model, not by voter", () => {
 		expect(tally([])).toEqual({ affirm: 0, refute: 0, abstain: 0, models: 0 });
 	});
 });
+
+describe("scan coverage events", () => {
+	const rec = (over: Partial<import("../extensions/strike/findings.ts").ScanRecord> = {}) => ({
+		key: "src/cfg.c::cfg_grow",
+		auditor: "lifetime",
+		model: "deepseek-v4-flash",
+		findings: 0,
+		turns: 3,
+		truncated: false,
+		...over,
+	});
+
+	test("coverage is recorded independently of any finding", () => {
+		const s = tmpStore();
+		s.markScanned(rec());
+		expect(s.scanRecords()).toHaveLength(1);
+		// It is not a finding and must not appear as one.
+		expect(s.all()).toEqual([]);
+	});
+
+	test("a scanned-nothing pass is a result, not an absence", () => {
+		// "audited and clean" and "never audited" are different facts, and only
+		// this event distinguishes them.
+		const s = tmpStore();
+		s.markScanned(rec({ findings: 0 }));
+		expect(s.scannedPairs().has("src/cfg.c::cfg_grow##lifetime")).toBe(true);
+	});
+
+	test("a failed pass is remembered but is NOT coverage", () => {
+		// Otherwise a dead endpoint turns into a permanent blind spot in a report
+		// that claims to have looked everywhere.
+		const s = tmpStore();
+		s.markScanned(rec({ error: "ECONNREFUSED" }));
+		expect(s.scanRecords()).toHaveLength(1);
+		expect(s.scannedPairs().size).toBe(0);
+	});
+
+	test("the same function audited by two auditors is two pairs", () => {
+		const s = tmpStore();
+		s.markScanned(rec({ auditor: "lifetime" }));
+		s.markScanned(rec({ auditor: "memory" }));
+		expect(s.scannedPairs().size).toBe(2);
+	});
+
+	test("coverage survives a reopen, like every other event", () => {
+		const s = tmpStore();
+		s.markScanned(rec());
+		expect(new FindingStore(s.path).scanRecords()).toHaveLength(1);
+	});
+
+	test("fold ignores coverage events instead of tripping on them", () => {
+		const events: StrikeEvent[] = [
+			{ type: "unit_scanned", at: "2026-01-01T00:00:00Z", scan: rec() },
+		];
+		expect(fold(events).size).toBe(0);
+	});
+});

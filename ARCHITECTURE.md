@@ -143,9 +143,17 @@ here because every stage's value is a recall/precision claim.
 | 6 | Prove: podman sandbox + sanitizer + PoC | a triggering input reproduces under ASan |
 | 7 | Patch gen + validation | patch fixes the bug, breaks no test, human audits |
 
-Slices 0–1 are unambiguous and start now. Prove needs a container: `podman`
-5.2.2 (rootless, `docker` is an alias to it), `apptainer` 1.3.4 and `bwrap` are
-all present.
+Slices 0–3 are done. Scan is the first stage to use the task layer described
+above, and it is where the abstract knobs became concrete: an auditor is a bug
+class plus a checklist, a turn budget, and four read-only tools; a pass is a
+nested session whose budget the caller enforces; coverage is an event so a long
+run resumes. The measured lesson from building it is that a per-function unit of
+work is only sound when the worker can reach outside the function — by call edge
+*and* by shared object, since the corpus's planted double free links two
+functions that never call each other.
+
+Prove needs a container: `podman` 5.2.2 (rootless, `docker` is an alias to it),
+`apptainer` 1.3.4 and `bwrap` are all present.
 
 ## Boundaries
 

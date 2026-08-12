@@ -52,15 +52,15 @@ there can point at a machine that has been serving nothing for days.
 | 0 | Launcher, finding store, board, panel resolution | done, 37 tests |
 | 1 | Eval harness, planted corpus, leakage gate | done, 90 tests |
 | 2 | Prepare: repo map, symbol index, call graph, threat model | done, 141 tests |
-| 3 | Scan: auditor registry, per-function fan-out | |
+| 3 | Scan: auditor registry, per-function fan-out | done, 239 tests; 6/6 recall |
 | 4 | Validate: multi-model panel, kappa calibrated | blocked on a second model |
 | 5 | Dedup: patch-based grouping | |
 | 6 | Prove: podman sandbox, sanitizer, PoC | |
 | 7 | Patch gen and validation | |
 
-### Baseline
+### Measured on the `libcfg` corpus
 
-One single-model audit pass over the `libcfg` corpus. No pipeline, no panel,
+**Baseline** — one generic single-model audit pass. No pipeline, no panel,
 DeepSeek-V4-Flash alone:
 
 ```
@@ -70,8 +70,34 @@ class acc  100.0%  (of found bugs, correct CWE)
 ```
 
 It missed the double free on the realloc failure path, the integer overflow in
-`cfg_alloc_array`, and the command injection in `cfg_run_hook`. That is the
-number the Scan and Validate stages exist to move.
+`cfg_alloc_array`, and the command injection in `cfg_run_hook`.
+
+**Scan** — the same model, four specialised auditors, 29 passes over 12
+functions in 21 minutes (`bun eval/scan.ts libcfg --fresh`):
+
+```
+recall     100.0%  (6/6 planted found)
+precision  100.0%  (22/22 reported were real)
+class acc  100.0%  (of found bugs, correct CWE)
+duplicates 16 (correct, but restated) — Dedup's job
+```
+
+Both decoys were left alone. The same model that found 3 of 6 under one generic
+prompt finds all 6 when each bug class gets the specific discipline it needs, and
+when the auditor can read the neighbouring functions the bug actually spans.
+
+Duplicates are the honest cost of that: 22 findings for 6 bugs, because several
+auditors legitimately reach the same defect and all of them now file it against
+the function that actually contains it. Collapsing them is slice 5. They are
+reported as their own number rather than as false positives, because a correct
+finding is not an error — scoring them as one reported a precision collapse
+caused by the system working.
+
+Two false-positive sources were found by running this and are now closed in the
+tool rather than the prompt: auditors filing clean verdicts as findings (every
+non-duplicate false positive in the first full run, decoy included — the analysis
+was right each time, only the protocol failed), and cross-function findings being
+stamped with the function under review instead of the one containing the bug.
 
 ## Layout
 
@@ -89,16 +115,22 @@ extensions/strike/
     repomap.ts          file discovery, language classification, entrypoints
     callgraph.ts        who calls whom, and what is reachable from a main
     threat.ts           sink classifier -> per-function risk + CWE, ranked
-  prepare/ -> /strike prepare (reports the KB summary) and the board stage
+  scan/
+    auditors.ts         the registry: bug class -> checklist, budget, when it runs
+    view.ts             numbered source, neighbours, search, the task prompt
+    worker.ts           one auditor x one function as a nested pi session
+    session.ts          the real createAgentSession factory (and the test seam)
+    index.ts            queue, concurrency, resume, the scan report
 eval/
   corpus/libcfg/        planted-vulnerability corpus, answer key outside the tree
   harness/leakage.ts    refuses to score a run whose answer was reachable
   harness/score.ts      recall, precision, Cohen's kappa
   run.ts                gate first, score second
+  scan.ts               gate, scan, score — headless, so Scan gets a number
 tests/                  bun test
 ```
 
-## Two things that will silently fake a good score
+## Three things that will silently fake a good score
 
 **Answer leakage through Prepare.** The lifecycle feeds `CVE/patches (from Git)`
 into the knowledge base. If the checkout contains the commit that fixes the bug
@@ -114,9 +146,20 @@ to one opinion. Agreement is measured as Cohen's kappa between models, not raw
 agreement: on a corpus that is 90% false positives, 90% agreement is what
 agreeing-on-nothing looks like.
 
-Both are why `tally()` groups votes by model rather than by voter, and why a
-single-model panel is reported as degraded at every launch instead of quietly
-producing confident-looking numbers.
+**Coverage that was never taken.** Scan decides where to look, so the ways it can
+fail are ways of not looking — and not looking produces the same silence as a
+clean function. Three of these are guarded. Specialist auditors are gated on the
+sinks Prepare found, but one auditor per language is *universal*, because the
+planted off-by-one in `cfg_get` touches no sink at all and a sink-driven fan-out
+would reach it never. Every (function, auditor) pass is recorded whether or not
+it found anything, so "audited and clean" is distinguishable from "never
+audited". And a pass that *failed* is recorded but does not count as coverage, so
+an endpoint dying mid-run becomes a retry rather than a permanent hole in a
+report that claims to have looked everywhere.
+
+The first two are why `tally()` groups votes by model rather than by voter, and
+why a single-model panel is reported as degraded at every launch instead of
+quietly producing confident-looking numbers.
 
 ## Tests
 

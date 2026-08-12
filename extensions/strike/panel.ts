@@ -40,6 +40,8 @@ export interface EndpointInfo {
 	job_live?: boolean | null;
 	status: "live" | "loading" | "dead-job" | "unreachable";
 	models: string[];
+	/** Concurrent requests the server can actually serve; null when unknown. */
+	slots?: number | null;
 }
 
 export interface PanelFile {
@@ -102,6 +104,21 @@ export class Panel {
 		const ep = this.file.endpoints.find((e) => e.alias === alias);
 		const modelId = ep?.served ?? alias;
 		return this.runtime.getModel(alias, modelId) as Model<any> | undefined;
+	}
+
+	/**
+	 * How many passes may run against this role at once.
+	 *
+	 * The server's own slot count, because concurrency beyond it queues rather
+	 * than parallelises. Unknown means 1: guessing high costs real wall-clock on
+	 * a busy single-slot server, guessing low costs nothing but time we were
+	 * going to spend anyway.
+	 */
+	slots(role: Role): number {
+		const alias = this.file.panel[role];
+		if (!alias) return 1;
+		const ep = this.file.endpoints.find((e) => e.alias === alias);
+		return typeof ep?.slots === "number" && ep.slots > 0 ? ep.slots : 1;
 	}
 
 	/** Role → alias, for the board header. */

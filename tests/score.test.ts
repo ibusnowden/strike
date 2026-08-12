@@ -17,6 +17,7 @@ import { join } from "node:path";
 
 import {
 	cohenKappa,
+	formatScore,
 	isMatch,
 	sameClass,
 	sameFile,
@@ -184,7 +185,44 @@ describe("score arithmetic", () => {
 		// Otherwise a scanner inflates recall by restating itself.
 		const r = score([finding(), finding({ line: 114 })], mini);
 		expect(r.matched).toHaveLength(1);
-		expect(r.unmatched).toHaveLength(1);
+		expect(r.recall).toBe(1 / mini.planted.length);
+	});
+
+	test("the restatement is a duplicate, not a false positive", () => {
+		// Scan runs several auditors over one function on purpose, so duplicates
+		// are the normal output, not an error. Calling a CORRECT finding a false
+		// positive reports a precision collapse caused by the system working —
+		// and would argue for reverting the fan-out that produced the recall.
+		const r = score([finding(), finding({ line: 114 })], mini);
+		expect(r.duplicates).toHaveLength(1);
+		expect(r.unmatched).toEqual([]);
+		expect(r.precision).toBe(1);
+	});
+
+	test("when two findings hit one bug, the right class gets the credit", () => {
+		// Measured: the corpus format string is found by `memory` as CWE-787 and by
+		// `injection` as CWE-134. Crediting whichever was written first made class
+		// accuracy a coin flip over auditor ordering rather than a fact about the
+		// system's output.
+		// Both point at `value-overflow` (CWE-787); only one names the class.
+		const wrong = finding({ bugClass: "CWE-134" });
+		const right = finding({ bugClass: "CWE-787", line: 114 });
+		for (const order of [
+			[wrong, right],
+			[right, wrong],
+		]) {
+			const r = score(order, mini);
+			expect(r.matched).toHaveLength(1);
+			expect(r.matched[0].classMatch).toBe(true);
+		}
+		// And a bug found only under the wrong class still scores as wrong.
+		expect(score([wrong], mini).matched[0].classMatch).toBe(false);
+	});
+
+	test("a duplicate is still counted and shown, not hidden", () => {
+		const text = formatScore(score([finding(), finding({ line: 114 })], mini), mini);
+		expect(text).toContain("duplicates 1");
+		expect(text).toContain("Dedup's job");
 	});
 
 	test("falling for a decoy is reported as such", () => {

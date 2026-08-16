@@ -157,13 +157,23 @@ describe("tally groups by model, not by voter", () => {
 		expect(t.models).toBe(2);
 	});
 
-	test("a model split against itself abstains", () => {
+	test("a model's latest vote supersedes its earlier one", () => {
+		// The --redo case: the re-vote replaces the verdict it is re-asking,
+		// rather than merging with it into a self-cancel.
 		const t = tally([
 			v("glm-5.2", "affirm", "a"),
-			v("glm-5.2", "refute", "b"),
+			v("glm-5.2", "refute", "a"),
 			v("deepseek-v4-flash", "refute"),
 		]);
-		expect(t).toEqual({ affirm: 0, refute: 1, abstain: 1, models: 2 });
+		expect(t).toEqual({ affirm: 0, refute: 2, abstain: 0, models: 2 });
+	});
+
+	test("a model that re-votes abstain is counted as abstaining", () => {
+		const t = tally([
+			v("glm-5.2", "affirm", "a"),
+			v("glm-5.2", "abstain", "a"),
+		]);
+		expect(t).toEqual({ affirm: 0, refute: 0, abstain: 1, models: 1 });
 	});
 
 	test("no votes is not an affirmation", () => {

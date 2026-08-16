@@ -82,7 +82,6 @@ export function buildCallGraph(
 ): CallGraph {
 	// Group symbols by file so callee lookup is cheap and same-file-biased.
 	const byFile = new Map<string, FunctionSymbol[]>();
-	const nameIndex = new Map<string, Map<string, CallNode>>();
 	for (const s of symbols) {
 		const arr = byFile.get(s.file) ?? [];
 		arr.push(s);

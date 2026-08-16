@@ -31,6 +31,8 @@ function store(): FindingStore {
 	return new FindingStore(join(mkdtempSync(join(tmpdir(), "strike-scan-")), "f.jsonl"));
 }
 
+// pi's tool-execute context, faked: strike's tools ignore it, but the
+// signature demands one. The opts-level cwd below is the typed one.
 const ctx = { cwd: CORPUS } as any;
 
 /**
@@ -190,6 +192,10 @@ describe("scan tools", () => {
 		const [f] = s.all();
 		expect(f.func).toBe("cfg_parse_line");
 		expect(f.file).toBe(other.file);
+		// The confirmation names the location the finding was FILED at, not the
+		// unit under review — a message pointing at the wrong file teaches the
+		// auditor to distrust the gutter numbers it was told to copy.
+		expect(r.content[0].text).toContain(`at ${other.file}:${other.startLine + 5}`);
 	});
 
 	test("the named function still bounds the line", async () => {
@@ -266,7 +272,7 @@ describe("runAuditPass", () => {
 		modelId: "test-model",
 		model: {},
 		agentDir: "/nonexistent",
-		ctx,
+		cwd: CORPUS,
 		createSession,
 	});
 
@@ -488,7 +494,7 @@ describe("runScan", () => {
 		modelId: "test-model",
 		model: {},
 		agentDir: "/nonexistent",
-		ctx,
+		cwd: CORPUS,
 		createSession,
 	});
 
@@ -610,6 +616,33 @@ describe("runScan", () => {
 		expect(peak).toBe(1);
 	});
 
+	test("an abort stops a pass that is already in flight", async () => {
+		const s = store();
+		const controller = new AbortController();
+		// A pass whose prompt only resolves when the session is aborted: the
+		// shape of a pass that would otherwise run forever on a slow slot.
+		const factory: SessionFactory = async () => {
+			let release: () => void;
+			const gate = new Promise<void>((r) => (release = r));
+			return {
+				subscribe: () => () => {},
+				abort: () => release!(),
+				prompt: async () => {
+					await gate;
+				},
+			};
+		};
+		setTimeout(() => controller.abort(), 5);
+
+		const r = await runScan({ ...base(s, factory), limit: 2, signal: controller.signal });
+		expect(r.aborted).toBe(true);
+		// Exactly the in-flight pass ran, and it was marked cut short rather
+		// than hanging the queue until the slot gave up on its own.
+		expect(r.passes).toBe(1);
+		expect(r.truncated).toBe(1);
+		expect(r.passes).toBeLessThan(buildQueue(prepared.units, { limit: 2 }).length);
+	});
+
 	test("an abort stops handing out work and keeps what finished", async () => {
 		const s = store();
 		const controller = new AbortController();
@@ -653,7 +686,7 @@ describe("formatScanReport", () => {
 
 	test("truncated and unreported passes are always surfaced", () => {
 		const text = formatScanReport({ ...empty, truncated: 2, unreported: 1 }).join("\n");
-		expect(text).toContain("hit the turn budget");
+		expect(text).toContain("cut short mid-pass");
 		expect(text).toContain("NOT cleared");
 	});
 

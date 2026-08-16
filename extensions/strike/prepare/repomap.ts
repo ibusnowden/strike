@@ -104,19 +104,6 @@ function walk(root: string, base: string, out: string[] = []): string[] {
 }
 
 /**
- * The extension of a file, including a leading dot-less basename fallback
- * (Makefile, CMakeLists.txt) so a language detector sees something truthful.
- */
-function langHint(path: string): Language {
-	const ext = extname(path).toLowerCase();
-	const byExt = languageOf(path);
-	if (byExt !== "unknown") return byExt;
-	const base = path.split("/").pop() ?? path;
-	if (/^makefile$/i.test(base) || /cmake|\.mk$/i.test(base)) return "unknown";
-	return "unknown";
-}
-
-/**
  * Detect a process entrypoint in a C file: a definition of `main`.
  *
  * Cheap and conservative. We only need to know *where execution can enter*, and
@@ -163,7 +150,7 @@ export function buildRepoMap(root: string, files?: string[]): RepoMap {
 			continue;
 		}
 
-		const lang = langHint(rel);
+		const lang = languageOf(rel);
 		let src: string | undefined;
 		if (lang !== "unknown") {
 			try {

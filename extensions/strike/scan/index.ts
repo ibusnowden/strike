@@ -24,8 +24,6 @@
  * statistic would reveal.
  */
 
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-
 import type { FindingStore } from "../findings.ts";
 import { scanPairKey } from "../findings.ts";
 import type { PreparedRepo, ScanUnit } from "../prepare/index.ts";
@@ -38,7 +36,8 @@ export interface ScanOptions {
 	modelId: string;
 	model: unknown;
 	agentDir: string;
-	ctx: ExtensionContext;
+	/** Working directory for the nested sessions: the repo under review. */
+	cwd: string;
 	createSession: SessionFactory;
 	/** Max FUNCTIONS to audit, highest threat priority first. */
 	limit?: number;
@@ -182,8 +181,9 @@ export async function runScan(opts: ScanOptions): Promise<ScanReport> {
 			modelId: opts.modelId,
 			model: opts.model,
 			agentDir: opts.agentDir,
-			ctx: opts.ctx,
+			cwd: opts.cwd,
 			createSession: opts.createSession,
+			signal: opts.signal,
 		});
 
 		report.passes += 1;
@@ -307,7 +307,7 @@ export function formatScanReport(r: ScanReport): string[] {
 	if (r.skipped > 0) out.push(`scan: ${r.skipped} pass(es) skipped, already done (resume)`);
 	if (r.truncated > 0) {
 		out.push(
-			`scan: ${r.truncated} pass(es) hit the turn budget — their conclusions are partial`,
+			`scan: ${r.truncated} pass(es) were cut short mid-pass — their conclusions are partial`,
 		);
 	}
 	if (r.unreported > 0) {

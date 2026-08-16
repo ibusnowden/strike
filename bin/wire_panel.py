@@ -56,10 +56,10 @@ PROBE_TIMEOUT_S = 4
 
 # role -> models that can play it, best first.
 PANEL_PREFERENCE: dict[str, list[str]] = {
-    "auditor": ["glm-5.2", "deepseek-v4-flash", "qwen3.6"],
-    "counterpoint": ["deepseek-v4-flash", "glm-5.2", "qwen3.6"],
-    "debater": ["qwen3.6", "deepseek-v4-flash", "glm-5.2"],
-    "triage": ["lfm2.5", "qwen3.6", "deepseek-v4-flash", "glm-5.2"],
+    "auditor": ["glm-5.2", "deepseek-v4-flash", "qwen3.6", "qwen3.8"],
+    "counterpoint": ["deepseek-v4-flash", "glm-5.2", "qwen3.6", "qwen3.8"],
+    "debater": ["qwen3.6", "qwen3.8", "deepseek-v4-flash", "glm-5.2"],
+    "triage": ["lfm2.5", "qwen3.6", "qwen3.8", "deepseek-v4-flash", "glm-5.2"],
 }
 
 
@@ -95,13 +95,45 @@ def running_job_ids() -> set[str] | None:
 
 
 def probe(base_url: str) -> tuple[bool, list[str]]:
-    """(reachable, served model ids). Reachable-with-no-models means loading."""
+    """(reachable, served model ids). Reachable-with-no-models means loading.
+
+    A server that is up but still loading answers /models with an HTTP error on
+    some builds (llama.cpp: 503 {"error": {"message": "Loading model"}}) rather
+    than a 200 with an empty list. Both shapes are ALIVE-but-not-ready, and
+    collapsing the first one into "unreachable" tells the user to resubmit a
+    job that is minutes from serving -- the exact stale-entry confusion this
+    script exists to remove.
+    """
     try:
         with urllib.request.urlopen(f"{base_url}/models", timeout=PROBE_TIMEOUT_S) as r:
             payload = json.loads(r.read().decode("utf-8"))
         return True, [m["id"] for m in payload.get("data", []) if "id" in m]
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode("utf-8"))
+            msg = str((body.get("error") or {}).get("message", "")).lower()
+        except (ValueError, AttributeError):
+            msg = ""
+        if e.code == 503 or "loading" in msg:
+            return True, []
+        return False, []
     except (urllib.error.URLError, OSError, ValueError, KeyError):
         return False, []
+
+
+def parse_context(env: dict[str, str]) -> int:
+    """CONTEXT_LENGTH from an env file, falling back on anything unparseable.
+
+    The env files are written by launch scripts, not validated, and one stray
+    'auto' or blank value must not kill discovery for EVERY endpoint — the
+    fallback is a server window we already trust, and the endpoint still gets
+    probed for liveness, which is the fact that matters.
+    """
+    raw = env.get("CONTEXT_LENGTH", "")
+    try:
+        return int(raw)
+    except ValueError:
+        return DEFAULT_SERVER_CONTEXT
 
 
 def probe_slots(base_url: str) -> int | None:
@@ -166,7 +198,7 @@ def discover() -> list[dict]:
                 "status": status,
                 "models": models,
                 "slots": probe_slots(base_url) if reachable else None,
-                "context": int(env.get("CONTEXT_LENGTH", DEFAULT_SERVER_CONTEXT)),
+                "context": parse_context(env),
                 "source": str(env_file),
             }
         )
@@ -177,10 +209,11 @@ def discover() -> list[dict]:
 def build_panel(live: list[dict]) -> tuple[dict[str, str], list[str]]:
     """Assign roles to live models. Returns (panel, warnings).
 
-    The counterpoint is never allowed to be the same model as the auditor: a
-    model asked to refute its own finding is not an independent check, and a
-    panel that reports 2/2 agreement from one model is worse than no panel,
-    because it produces a confidence number that nothing earned.
+    Neither counterpoint nor debater is ever allowed to be the same model as
+    the auditor: a model asked to refute its own finding is not an independent
+    check, whatever role's hat it wears while doing it, and a panel that
+    reports 2/2 agreement from one model is worse than no panel, because it
+    produces a confidence number that nothing earned.
     """
     aliases = [m["alias"] for m in live]
     panel: dict[str, str] = {}
@@ -191,7 +224,7 @@ def build_panel(live: list[dict]) -> tuple[dict[str, str], list[str]]:
             match = next((a for a in aliases if a.startswith(want)), None)
             if match is None:
                 continue
-            if role == "counterpoint" and match == panel.get("auditor"):
+            if role in ("counterpoint", "debater") and match == panel.get("auditor"):
                 continue
             panel[role] = match
             break
@@ -216,6 +249,21 @@ def write_models_json(agent_dir: Path, live: list[dict]) -> None:
     except (FileNotFoundError, json.JSONDecodeError):
         cfg = {}
     cfg.setdefault("providers", {})
+
+    # Prune providers THIS SCRIPT wrote in earlier runs but no longer stands
+    # behind: an entry pointing at a dead server would sit in pi's model menu
+    # and fail only on first use — the stale-entry confusion this script
+    # exists to remove. Anything not marked apiKey "local" is hand-written or
+    # managed elsewhere, and is left alone.
+    live_aliases = {m["alias"] for m in live}
+    for alias in list(cfg["providers"]):
+        entry = cfg["providers"][alias]
+        if (
+            isinstance(entry, dict)
+            and entry.get("apiKey") == "local"
+            and alias not in live_aliases
+        ):
+            del cfg["providers"][alias]
 
     for m in live:
         served = m["served"] or m["alias"]

@@ -63,7 +63,11 @@ const C_SINKS: Sink[] = [
 	{ id: "memcpy", cwe: "CWE-787", risk: "medium", re: /\b(memcpy|memmove|memset|copymem)\s*\(/i, note: "raw memory write; size must be checked against dst capacity" },
 	{ id: "alloc", cwe: "CWE-190", risk: "medium", re: /\b(malloc|calloc|realloc|alloca)\s*\(/i, note: "allocation; count*size can wrap" },
 	{ id: "free", cwe: "CWE-415", risk: "medium", re: /\bfree\s*\(/i, note: "free; double free / UAF on error paths" },
-	{ id: "fmt", cwe: "CWE-134", risk: "high", re: /\b(fprintf|printf|syslog)\s*\([^,)]*,/i, note: "format string; check the format arg is not attacker data" },
+	// Two shapes: the format-plus-args call (the comma), and the single-argument
+	// `printf(buf)` whose first — and format — argument is plainly not a string
+	// literal. The second shape is the classic CWE-134 and needs no comma, so a
+	// comma-required pattern silently drops exactly the worst case.
+	{ id: "fmt", cwe: "CWE-134", risk: "high", re: /\b(fprintf|printf|syslog)\s*\((?:[^,)]*,|\s*[a-zA-Z_(])/i, note: "format string; check the format arg is not attacker data" },
 	{ id: "exec", cwe: "CWE-78", risk: "high", re: /\b(system|popen|execl|execv|execvp|execve)\s*\(/i, note: "runs a shell command built from input" },
 	{ id: "strtol", cwe: "CWE-190", risk: "low", re: /\b(strtol|strtoul|atoi|atol)\s*\(/i, note: "numeric parse without full range/errno handling" },
 	{ id: "snprintf", cwe: "CWE-134", risk: "medium", re: /\bsn?printf\s*\(/i, note: "printf family with a size; bounded when the size is right" },

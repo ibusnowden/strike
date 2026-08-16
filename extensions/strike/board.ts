@@ -107,6 +107,7 @@ export function pad(s: string, width: number): string {
 const STATE_MARK: Record<FindingState, string> = {
 	hypothesized: "?",
 	contested: "~",
+	survived: "s",
 	refuted: "x",
 	deduped: "=",
 	proven: "!",
@@ -128,11 +129,12 @@ const STATE_RANK: Record<FindingState, number> = {
 	proven: 0,
 	patched: 1,
 	validated: 2,
-	contested: 3,
-	hypothesized: 4,
-	unprovable: 5,
-	deduped: 6,
-	refuted: 7,
+	survived: 3, // confirmed by the panel: the next stage's work
+	contested: 4, // panel undecided — needs re-running or a human
+	hypothesized: 5,
+	unprovable: 6,
+	deduped: 7,
+	refuted: 8,
 };
 
 export function rankFindings(findings: Finding[]): Finding[] {
@@ -195,7 +197,9 @@ export function findingRow(f: Finding, width: number): string {
 	const scoreW = Math.min(6, Math.max(3, displayWidth(score)));
 	const locW = Math.min(28, Math.max(10, Math.floor(width * 0.3)));
 	const classW = Math.min(10, Math.max(6, Math.floor(width * 0.12)));
-	const titleW = width - 2 - classW - 1 - locW - 1 - scoreW;
+	// The mark, then FOUR separator spaces (class/title, title/loc, loc/score,
+	// and the one after the mark) are the fixed columns the title must pay for.
+	const titleW = width - 1 - 4 - classW - locW - scoreW;
 
 	if (titleW < 6) {
 		// Too narrow for columns; show what matters most.
@@ -216,6 +220,7 @@ export function summaryLine(m: BoardModel, width: number): string {
 	const parts = [
 		`${m.findings.length} findings`,
 		`${by("proven")} proven`,
+		`${by("survived")} survived`,
 		`${by("contested")} contested`,
 		`${by("refuted")} refuted`,
 		`${m.eventCount} events`,

@@ -23,6 +23,18 @@ PI_CLI="${PI_CLI:-/home/inniang/.bun/install/global/node_modules/@earendil-works
 BUN="${BUN:-/home/inniang/.bun/bin/bun}"
 PYTHON="${STRIKE_PYTHON:-/project/inniang/.venv/bin/python}"
 
+# The paths above drift whenever pi or bun is reinstalled; failing at the exec
+# line reads like a shell error, so the check is up front and in words.
+if [[ ! -f "$PI_CLI" ]]; then
+    printf 'strike: pi CLI not found at %s\n' "$PI_CLI" >&2
+    printf '        Reinstall it (bun add -g @earendil-works/pi-coding-agent) or set $PI_CLI.\n' >&2
+    exit 1
+fi
+if [[ ! -x "$BUN" ]]; then
+    printf 'strike: bun not found at %s — set $BUN to a bun binary\n' "$BUN" >&2
+    exit 1
+fi
+
 mkdir -p "$PI_CODING_AGENT_DIR/extensions" "$STRIKE_HOME/runs"
 
 # The extension lives in the repo and is symlinked in, so editing the repo edits

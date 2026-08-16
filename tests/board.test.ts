@@ -47,6 +47,27 @@ function finding(over: Partial<Finding> = {}): Finding {
 	};
 }
 
+function votedFinding(score = "2/3"): Finding {
+	// votes sized so tally renders `score` exactly — "2/3" fills the minimum
+	// score column with no trailing padding, which is the case that overflows.
+	const n = Number(score.split("/")[1]);
+	const affirm = Number(score.split("/")[0]);
+	const votes = Array.from({ length: n }, (_, i) => ({
+		voter: `voter-${i}`,
+		model: `model-${i}`,
+		verdict: (i < affirm ? "affirm" : "refute") as const,
+		rationale: "r",
+	}));
+	return finding({
+		id: "d",
+		state: "contested",
+		title: "format string in log_event",
+		file: "src/log.c",
+		line: 44,
+		votes,
+	});
+}
+
 function model(over: Partial<BoardModel> = {}): BoardModel {
 	return {
 		target: "myrepo",
@@ -111,6 +132,7 @@ describe("width invariant", () => {
 				finding(),
 				finding({ id: "b", state: "proven", title: "use-after-free in free_ctx", file: "src/ctx.c", line: 88 }),
 				finding({ id: "c", state: "refuted", title: "oob read in copy", file: "src/copy.c", line: 12 }),
+				votedFinding(),
 			],
 			stages: { ...emptyStages(), scan: { kind: "running", done: 42, total: 318 } },
 		});
@@ -142,6 +164,17 @@ describe("width invariant", () => {
 			expect(displayWidth(headerLine(model(), w))).toBeLessThanOrEqual(w);
 			expect(displayWidth(stageLine(emptyStages(), w))).toBeLessThanOrEqual(w);
 			expect(displayWidth(findingRow(finding(), w))).toBeLessThanOrEqual(w);
+			expect(displayWidth(findingRow(votedFinding(), w))).toBeLessThanOrEqual(w);
+		}
+	});
+
+	test("a voted finding fits: the score column is what hides the overflow", () => {
+		// The regression this pins: with votes on file the score column fills
+		// its width exactly (no trailing padding to trim), and a row that
+		// miscounts one separator space comes out one column too wide.
+		for (const w of widths) {
+			expect(displayWidth(findingRow(votedFinding(), w))).toBeLessThanOrEqual(w);
+			expect(displayWidth(findingRow(votedFinding("123/456"), w))).toBeLessThanOrEqual(w);
 		}
 	});
 

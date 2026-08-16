@@ -33,7 +33,7 @@
 
 import { Type } from "typebox";
 
-import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 import type { FindingStore, ScanRecord } from "../findings.ts";
 import type { PreparedRepo, ScanUnit } from "../prepare/index.ts";
@@ -90,9 +90,15 @@ export interface AuditPassOptions {
 	modelId: string;
 	model: unknown;
 	agentDir: string;
-	ctx: ExtensionContext;
+	/** Working directory for the nested session: the repo under review. */
+	cwd: string;
 	createSession: SessionFactory;
 	onText?: (delta: string) => void;
+	/**
+	 * Abort from outside: a pass already in flight stops the same way a
+	 * turn-budget overrun would, and what it recorded up to that point is kept.
+	 */
+	signal?: AbortSignal;
 }
 
 export interface AuditPassResult extends ScanRecord {
@@ -367,8 +373,12 @@ export function buildScanTools(opts: {
 				auditorModel: modelId,
 			});
 			opts.onFinding?.(id);
+			// Name the location the finding was ACTUALLY filed at: a cross-function
+			// finding resolves to its own function's file, which is not necessarily
+			// the unit's, and a confirmation that names the wrong file teaches the
+			// auditor to distrust the gutter numbers.
 			return {
-				content: [{ type: "text", text: `recorded ${id} at ${unit.file}:${line}` }],
+				content: [{ type: "text", text: `recorded ${id} at ${target.file}:${line}` }],
 				details: { id },
 			};
 		},
@@ -388,7 +398,7 @@ export function buildScanTools(opts: {
 export async function runAuditPass(
 	opts: AuditPassOptions,
 ): Promise<AuditPassResult> {
-	const { job, prepared, store, modelId, ctx } = opts;
+	const { job, prepared, store, modelId } = opts;
 	const { auditor, unit } = job;
 	const started = Date.now();
 
@@ -408,12 +418,23 @@ export async function runAuditPass(
 
 	try {
 		const session = await opts.createSession({
-			cwd: ctx.cwd,
+			cwd: opts.cwd,
 			agentDir: opts.agentDir,
 			model: opts.model,
 			systemPrompt: auditor.systemPrompt,
 			tools,
 		});
+
+		// External abort uses the same mechanism the turn budget does: abort the
+		// session and keep what the pass already recorded.
+		const onAbort = () => {
+			truncated = true;
+			session.abort();
+		};
+		if (opts.signal) {
+			if (opts.signal.aborted) onAbort();
+			else opts.signal.addEventListener("abort", onAbort, { once: true });
+		}
 
 		const unsubscribe = session.subscribe((event: any) => {
 			if (event?.type === "turn_start") {
@@ -439,6 +460,7 @@ export async function runAuditPass(
 			);
 		} finally {
 			unsubscribe?.();
+			opts.signal?.removeEventListener("abort", onAbort);
 		}
 	} catch (err) {
 		error = String(err);

@@ -8,15 +8,16 @@ A coding agent's central object is the file. A proof agent's is the proof state.
 Strike's is the *finding*, and it moves through a lifecycle:
 
 ```
-hypothesized -> contested -> deduped -> proven -> patched -> validated
-      |             |                      |
-      +-------------+-> refuted            +-> unprovable
+hypothesized -> contested -> survived -> deduped -> proven -> patched -> validated
+      |             |               |                            |
+      +-------------+-> refuted     +-> (the next stage's work)  +-> unprovable
 ```
 
 | State | Meaning |
 |---|---|
 | `hypothesized` | Scan produced it, nobody has argued about it yet |
-| `contested` | in front of the Validate panel |
+| `contested` | in front of the Validate panel, or split by it |
+| `survived` | the panel confirmed it: the next stage's work |
 | `refuted` | the panel rejected it (kept, never deleted) |
 | `deduped` | collapsed into another finding |
 | `proven` | Prove built an input that triggers it |
@@ -57,17 +58,35 @@ Two consequences are built in:
 - `tally()` groups votes by model, not by voter. Two personas of one model that
   both affirm count as one affirmation. A model split against itself abstains,
   which is the honest reading of an internal disagreement.
-- A run where only one distinct model is live is reported as *degraded* at every
-  launch, rather than quietly producing numbers.
+- A run where no model independent of the auditor is live is reported as
+  *degraded* at every launch, and its panel report leads with the caveat
+  rather than burying it.
+
+The panel that votes on a finding is the models behind the `counterpoint` and
+`debater` roles, deduplicated by model. The auditor is not a voter — its vote
+is the finding. Voters see the code and the claim and nothing of the claimant
+(no auditor name, no rationale, no other votes), and they run in parallel
+rather than in sequence: a vote cast after reading another voter's argument is
+anchored, and an anchored panel filters nothing.
+
+The decision rule, and why it is shaped the way it is: a finding is decided
+only on a **complete panel** (every configured voter cast a vote; a voter whose
+endpoint died has not voted, and "not voted" is never a vote against). On a
+complete panel, affirm outvoting refute is `survived`, refute outvoting affirm
+is `refuted`, and a tie or an all-abstain panel stays `contested` — genuinely
+split, named in the report, re-runnable with `--redo`. The asymmetry is
+deliberate: a finding that wrongly survives costs a containerised Prove that
+fails honestly; a finding that wrongly refutes is the failure mode that quietly
+costs a real vulnerability. Refutation has the higher bar.
 
 Roles are assigned from whatever is live:
 
 | Role | Preference order |
 |---|---|
-| `auditor` | glm-5.2, deepseek-v4-flash, qwen3.6 |
-| `counterpoint` | deepseek-v4-flash, glm-5.2, qwen3.6 |
-| `debater` | qwen3.6, deepseek-v4-flash, glm-5.2 |
-| `triage` | lfm2.5, qwen3.6, deepseek-v4-flash, glm-5.2 |
+| `auditor` | glm-5.2, deepseek-v4-flash, qwen3.6, qwen3.8 |
+| `counterpoint` | deepseek-v4-flash, glm-5.2, qwen3.6, qwen3.8 |
+| `debater` | qwen3.6, qwen3.8, deepseek-v4-flash, glm-5.2 |
+| `triage` | lfm2.5, qwen3.6, qwen3.8, deepseek-v4-flash, glm-5.2 |
 
 The counterpoint is never allowed to be the same model as the auditor.
 
@@ -78,7 +97,13 @@ positive" agree 90% of the time while carrying no information whatsoever. Raw
 agreement calls that excellent. Cohen's kappa corrects for agreement expected by
 chance and correctly calls it zero.
 
-Anything reporting panel agreement uses kappa.
+Anything reporting panel agreement uses kappa — pairwise, between models, over
+the findings **both models voted on**, with its n stated, and computed over the
+whole panel record on disk rather than one run's slice of it. A model that
+failed on every finding of a pair contributes no number at all, and a panel
+with one distinct model reports no agreement number: with one model there is
+nothing to measure agreement *between*, and a number there would read as
+evidence of independence the panel does not have.
 
 ## 5. An auditor is a bug class plus the discipline that class needs
 
@@ -137,9 +162,10 @@ bin/strike                launcher, config dir, panel wiring
 pi agent loop  <--------  extensions/strike/index.ts
    |                        registers tools, commands, the board widget
    |
-   +-- findings.ts         event log, fold, tally
+   +-- findings.ts         event log, fold, tally, kappa
    +-- board.ts            pinned board above the editor
    +-- panel.ts            role -> live model
+   +-- session.ts          the real createAgentSession factory (the test seam)
    +-- prepare/            the knowledge base (slice 2)
    |   +-- index.ts         assemble the KB; truncate git history
    |   +-- repomap.ts       what files exist, their language, entrypoints
@@ -147,11 +173,13 @@ pi agent loop  <--------  extensions/strike/index.ts
    |   +-- callgraph.ts     who calls whom, reachability from a main
    |   +-- threat.ts        sink classifier -> per-function risk + CWE, ranked
    +-- scan/               the fan-out (slice 3)
-       +-- auditors.ts      the registry: bug class -> checklist, budget, gating
-       +-- view.ts          numbered source, neighbours, search, the task prompt
-       +-- worker.ts        one auditor x one function as a nested pi session
-       +-- session.ts       the real createAgentSession factory (the test seam)
-       +-- index.ts         queue, concurrency, resume, the scan report
+   |   +-- auditors.ts      the registry: bug class -> checklist, budget, gating
+   |   +-- view.ts          numbered source, neighbours, search, the task prompt
+   |   +-- worker.ts        one auditor x one function as a nested pi session
+   |   +-- index.ts         queue, concurrency, resume, the scan report
+   +-- validate/           the panel (slice 4)
+       +-- voter.ts         one blind voter x one finding as a nested session
+       +-- index.ts         queue, decision rule, kappa, the panel report
 
 Prepare runs once per repo and produces the `units` Scan fans out over: every
 function, tagged with whether it is reachable from an entrypoint, which sinks
@@ -176,6 +204,17 @@ anything; the budget is enforced by counting `turn_start` and calling
 per pass rather than registered once — a single tool reading a mutable "current
 job" would misattribute findings the moment two passes overlap, and a finding
 filed against the wrong function is invisible in the output.
+
+Validate reuses the same primitives with a different unit of work: the finding
+instead of the function, and a panel of blind voters instead of one auditor.
+The blinding rule is the load-bearing part — a voter sees the code and the
+claim, built from the finding's own fields, and never the claimant's identity
+or reasoning, because a vote cast after reading the claimant's argument
+re-derives the claim instead of testing it. Voters run in parallel (a
+sequential debate is the same anchoring through a different door), each gets
+the same four-tool shape with `strike_vote` in place of `strike_finding_add`,
+and a finding is decided only on a complete panel, so an endpoint dying
+mid-panel becomes a retry rather than a refutation that never had a quorum.
 
 ## Why the board is pinned
 

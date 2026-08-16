@@ -19,7 +19,12 @@
  *    this on the s2 calibration review: read kappa, not raw agreement.)
  */
 
-import type { Finding } from "../../extensions/strike/findings.ts";
+import { cohenKappa, type Finding } from "../../extensions/strike/findings.ts";
+
+// Re-exported so the harness keeps its existing import surface. The function
+// itself lives in findings.ts, next to tally(): panel agreement is panel
+// math, and the Validate stage reports it too.
+export { cohenKappa };
 
 export interface PlantedVuln {
 	id: string;
@@ -215,43 +220,6 @@ export function score(findings: Finding[], manifest: Manifest): ScoreResult {
 		precision,
 		classAccuracy,
 	};
-}
-
-/**
- * Cohen's kappa for two raters over the same items.
- *
- * κ = (po - pe) / (1 - pe), where po is observed agreement and pe is the
- * agreement expected if both raters just guessed at their own base rates.
- *
- * Returns 0 when pe is 1 — both raters gave one label to everything, so there
- * is no information about agreement to extract. That case reports as "no
- * signal" rather than the perfect 1.0 that the formula's 0/0 would suggest.
- */
-export function cohenKappa<T>(a: T[], b: T[]): number {
-	if (a.length !== b.length) {
-		throw new Error(`rater arrays differ in length: ${a.length} vs ${b.length}`);
-	}
-	const n = a.length;
-	if (n === 0) return 0;
-
-	let agree = 0;
-	const countA = new Map<T, number>();
-	const countB = new Map<T, number>();
-	for (let i = 0; i < n; i++) {
-		if (a[i] === b[i]) agree++;
-		countA.set(a[i], (countA.get(a[i]) ?? 0) + 1);
-		countB.set(b[i], (countB.get(b[i]) ?? 0) + 1);
-	}
-
-	const po = agree / n;
-	let pe = 0;
-	for (const [label, ca] of countA) {
-		const cb = countB.get(label) ?? 0;
-		pe += (ca / n) * (cb / n);
-	}
-
-	if (pe >= 1) return 0;
-	return (po - pe) / (1 - pe);
 }
 
 /** Human-readable report. */

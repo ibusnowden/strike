@@ -28,7 +28,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-export type LeakKind = "answer-key" | "git-object" | "git-descendant" | "comment";
+export type LeakKind =
+	| "answer-key"
+	| "git-object"
+	| "git-descendant"
+	| "pin-missing"
+	| "comment";
 
 export interface Leak {
 	kind: LeakKind;
@@ -171,29 +176,43 @@ export function checkLeakage(
 		}
 
 		if (opts.pinnedCommit) {
-			const refs = git(targetDir, ["for-each-ref", "--format=%(refname)"]) ?? "";
-			const heads = refs.split("\n").filter(Boolean);
-			// HEAD counts too — a detached HEAD ahead of the pin is still the future.
-			heads.push("HEAD");
-			for (const ref of heads) {
-				const tip = git(targetDir, ["rev-parse", ref]);
-				if (!tip) continue;
-				if (tip === opts.pinnedCommit) continue;
-				// Is the pin an ancestor of this ref? Then the ref holds commits
-				// made after the vulnerable state: the future, including the fix.
-				const isAncestor =
-					git(targetDir, [
-						"merge-base",
-						"--is-ancestor",
-						opts.pinnedCommit,
-						tip,
-					]) !== null;
-				if (isAncestor) {
-					leaks.push({
-						kind: "git-descendant",
-						where: ref,
-						detail: `${ref} (${tip.slice(0, 8)}) descends from the pinned commit — it contains the future`,
-					});
+			// Resolve the pin to a full SHA up front. A pin this repo has never
+			// heard of makes every ancestor test fail, which used to read as
+			// "no ref descends from it" — a silent pass with the gate looking
+			// armed. That is the one outcome this function must never produce,
+			// so a missing pin is a leak in its own right.
+			const pin = git(targetDir, ["rev-parse", `${opts.pinnedCommit}^{commit}`]);
+			if (!pin) {
+				leaks.push({
+					kind: "pin-missing",
+					where: opts.pinnedCommit,
+					detail:
+						"pinned commit is not in this repo — the descendant check " +
+						"cannot run, so the gate cannot be trusted",
+				});
+			} else {
+				const refs = git(targetDir, ["for-each-ref", "--format=%(refname)"]) ?? "";
+				const heads = refs.split("\n").filter(Boolean);
+				// HEAD counts too — a detached HEAD ahead of the pin is still the future.
+				heads.push("HEAD");
+				for (const ref of heads) {
+					const tip = git(targetDir, ["rev-parse", ref]);
+					if (!tip) continue;
+					// Compare FULL shas: a short pin would never string-match a
+					// full tip, and `--is-ancestor x x` is true, so the ref that
+					// IS the pin would be reported as descending from it.
+					if (tip === pin) continue;
+					// Is the pin an ancestor of this ref? Then the ref holds commits
+					// made after the vulnerable state: the future, including the fix.
+					const isAncestor =
+						git(targetDir, ["merge-base", "--is-ancestor", pin, tip]) !== null;
+					if (isAncestor) {
+						leaks.push({
+							kind: "git-descendant",
+							where: ref,
+							detail: `${ref} (${tip.slice(0, 8)}) descends from the pinned commit — it contains the future`,
+						});
+					}
 				}
 			}
 		}
@@ -210,25 +229,120 @@ export function checkLeakage(
 			} catch {
 				continue;
 			}
+			const hashComments = ext === ".py" || ext === ".rb";
 			const lines = text.split("\n");
+			let inBlock = false;
 			for (let i = 0; i < lines.length; i++) {
 				const line = lines[i];
-				if (!isCommentish(line)) continue;
-				for (const { re, detail } of COMMENT_PATTERNS) {
-					if (re.test(line)) {
-						leaks.push({
-							kind: "comment",
-							where: `${rel}:${i + 1}`,
-							detail: `${detail}: ${line.trim().slice(0, 100)}`,
-						});
-						break;
+				const t = line.trim();
+				// Test only the COMMENT PORTION of the line: a bug-class word in
+				// code that happens to share a line with `//` (a URL in a string
+				// literal is the common shape) is not a comment and must not
+				// fail the corpus.
+				let portion: string | null;
+				if (inBlock) {
+					const end = line.indexOf("*/");
+					portion = end === -1 ? line : line.slice(0, end + 2);
+				} else if (
+					t.startsWith("//") ||
+					t.startsWith("/*") ||
+					t.startsWith("*") ||
+					t.startsWith("#")
+				) {
+					portion = line;
+				} else {
+					portion = commentPart(line);
+				}
+				if (portion !== null) {
+					for (const { re, detail } of COMMENT_PATTERNS) {
+						if (re.test(portion)) {
+							leaks.push({
+								kind: "comment",
+								where: `${rel}:${i + 1}`,
+								detail: `${detail}: ${portion.trim().slice(0, 100)}`,
+							});
+							break;
+						}
 					}
 				}
+				inBlock = afterLine(line, inBlock, hashComments);
 			}
 		}
 	}
 
 	return leaks;
+}
+
+/**
+ * The comment portion of a line, or null when the line has no comment.
+ *
+ * String literals are honored on the way, so `printf("http://%s")` does not
+ * contain a `//` comment: treating it as one and then testing code text
+ * against the patterns is the false-alarm path that gets gates disabled.
+ */
+export function commentPart(line: string): string | null {
+	let quote: string | null = null;
+	for (let i = 0; i < line.length; i++) {
+		const c = line[i];
+		if (quote) {
+			if (c === "\\") {
+				i += 1;
+				continue;
+			}
+			if (c === quote) quote = null;
+			continue;
+		}
+		if (c === '"' || c === "'") {
+			quote = c;
+			continue;
+		}
+		if (c === "/" && (line[i + 1] === "/" || line[i + 1] === "*")) {
+			return line.slice(i);
+		}
+	}
+	return null;
+}
+
+/**
+ * Whether the NEXT line starts inside an open block comment. `//` and `#`
+ * end the scan for the line; `/* ... *\/` toggles block state.
+ *
+ * The escape in that example is load-bearing: an unescaped closer inside this
+ * comment ends it here, and the rest of the file is then parsed as code — which
+ * is exactly how tests/leakage.test.ts came to fail to load at all.
+ */
+function afterLine(line: string, inBlock: boolean, hashComments: boolean): boolean {
+	let quote: string | null = null;
+	let block = inBlock;
+	for (let i = 0; i < line.length; i++) {
+		const c = line[i];
+		if (block) {
+			if (c === "*" && line[i + 1] === "/") {
+				block = false;
+				i += 1;
+			}
+			continue;
+		}
+		if (quote) {
+			if (c === "\\") {
+				i += 1;
+				continue;
+			}
+			if (c === quote) quote = null;
+			continue;
+		}
+		if (c === '"' || c === "'") {
+			quote = c;
+			continue;
+		}
+		if (c === "/" && line[i + 1] === "/") break;
+		if (hashComments && c === "#") break;
+		if (c === "/" && line[i + 1] === "*") {
+			block = true;
+			i += 1;
+		}
+	}
+	return block;
 }
 
 /**
@@ -245,8 +359,7 @@ export function isCommentish(line: string): boolean {
 		t.startsWith("/*") ||
 		t.startsWith("*") ||
 		t.startsWith("#") ||
-		t.includes("//") ||
-		t.includes("/*")
+		commentPart(line) !== null
 	);
 }
 

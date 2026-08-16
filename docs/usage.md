@@ -29,6 +29,7 @@ failing on the first turn.
 | `/strike prepare` | summary of the knowledge base Build prepares for Scan |
 | `/strike auditors` | the auditor registry: what each one looks for, and when it runs |
 | `/strike scan` | run the Scan stage over the prepared functions |
+| `/strike validate` | run the Validate panel over the findings on the board |
 | `/strike panel` | which model plays which role, and every endpoint's status |
 
 ### `/strike scan`
@@ -60,6 +61,42 @@ a timeout. Fan-out here is a context-isolation device, not a parallelism one.
 An unrecognised flag stops the command instead of being ignored: a mistyped
 `--limt 5` that silently scans a whole repo is a surprising bill on a
 single-slot server.
+
+### `/strike validate`
+
+```
+/strike validate [--limit N] [--concurrency N] [--redo] [--dry-run]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--limit N` | panel only the top N findings in board order |
+| `--concurrency N` | voter sessions in flight; defaults to the sum of the voters' server slots |
+| `--redo` | re-vote even where the model has already voted: for split panels |
+| `--dry-run` | print the voter queue and run nothing |
+
+There is no `--resume`, because resume is the default: a model that has voted on
+a finding is not asked again. Re-asking is a decision, and it has a name.
+
+The panel is the models behind the `counterpoint` and `debater` roles,
+deduplicated by model — a model that holds two roles still gets one vote, and
+the auditor is not a voter (it already voted; its vote is the finding). Every
+voter sees the code and the claim, and nothing of the claimant: no auditor name,
+no rationale, no other votes. That is the blinding rule, and it is structural —
+the claim text is built from the finding's own fields.
+
+A finding is decided only on a complete panel: every configured voter has cast
+a vote. A voter whose endpoint died has not voted, and "not voted" is never
+counted as a vote against. On a complete panel, affirm outvoting refute makes
+the finding `survived`, refute outvoting affirm makes it `refuted`, and a tie
+or an all-abstain panel leaves it `contested` with the split noted. Refuted
+findings are kept and ranked to the bottom, never deleted: a wrong refutation
+is the failure mode that quietly costs a real vulnerability.
+
+A degraded panel (no model independent of the auditor is live) still runs — the
+blind re-derivation is a self-consistency check, which is better than nothing —
+but the report says so first, and no agreement number is reported, because a
+number there would read as evidence of independence the panel does not have.
 
 ## Tools the model can call
 
@@ -151,12 +188,23 @@ bun eval/run.ts libcfg --findings ~/.strike/runs/<target>/findings.jsonl
 # gate, scan, and score in one go — no terminal needed
 bun eval/scan.ts libcfg --fresh
 bun eval/scan.ts libcfg --resume          # retry only what failed
+
+# gate, panel the scan's findings, and measure what the panel changed
+bun eval/validate.ts libcfg
+bun eval/validate.ts libcfg --redo        # re-panel split findings
 ```
 
 `eval/scan.ts` is how the Scan stage gets a number rather than a demo. It runs
 the leakage gate *before* contacting a model, which also saves an hour of
 inference on a run that could never have been scored. Findings land in
 `eval/runs/<case>.findings.jsonl`.
+
+`eval/validate.ts` is the same for Validate, and it reports the panel's effect
+on the answer key in both directions: precision before and after (its job), and
+how many REAL findings it refuted — a number that must stay zero, and which the
+script exits non-zero the moment it does not. A panel that filters false
+positives by also killing the real bugs has not filtered anything; it has hidden
+the bugs.
 
 The leakage gate always runs first and refuses to score when it trips. A number
 produced from a target whose answer was reachable is worse than no number,
@@ -214,6 +262,9 @@ nodes on every resubmit, and the recorded host goes stale silently. Run
 `loading`, `dead-job`, or `unreachable`. A `loading` endpoint means wait. A
 `dead-job` means resubmit.
 
-**"the panel is degraded."** Only one distinct model is live, so Validate cannot
-run an independent counterpoint. Findings still get produced; their agreement
-numbers just do not mean what they appear to mean.
+**"the panel is degraded."** No model independent of the auditor is live, so
+Validate's votes are a self-consistency check rather than an independent
+confirmation. Findings still get produced and still get panelled; the report
+says what the votes do and do not mean, and no agreement number is reported.
+Start a second lineage (the wiring script's panel preferences decide which live
+model plays which role) and the next run is a real panel.

@@ -27,6 +27,18 @@ describe("scanSinks", () => {
 		expect(scanSinks("c", "fprintf(stderr, msg);").some((h) => h.id === "fmt")).toBe(true);
 	});
 
+	test("C: single-argument printf(buf) is a format-string sink", () => {
+		// The classic CWE-134 has no comma, so a comma-required pattern drops
+		// exactly the worst case.
+		expect(scanSinks("c", "printf(buf);").some((h) => h.id === "fmt")).toBe(true);
+		expect(scanSinks("c", "printf( msg )").some((h) => h.id === "fmt")).toBe(true);
+		expect(scanSinks("c", "printf((const char *)buf);").some((h) => h.id === "fmt")).toBe(true);
+	});
+
+	test("C: printf with only a literal format is not the fmt sink", () => {
+		expect(scanSinks("c", 'printf("hi\\n");').some((h) => h.id === "fmt")).toBe(false);
+	});
+
 	test("Python: os.system is a shell sink, memcpy is not", () => {
 		expect(scanSinks("python", "os.system(cmd)").map((h) => h.id)).toContain("shell");
 		// A sink table entry that makes no sense in this language is absent.

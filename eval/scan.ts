@@ -31,7 +31,7 @@ import {
 	parseScanArgs,
 	runScan,
 } from "../extensions/strike/scan/index.ts";
-import { createPiSession } from "../extensions/strike/scan/session.ts";
+import { createPiSession } from "../extensions/strike/session.ts";
 import { checkLeakage } from "./harness/leakage.ts";
 import { formatScore, score, type Manifest } from "./harness/score.ts";
 
@@ -123,7 +123,7 @@ async function main(): Promise<number> {
 		modelId,
 		model,
 		agentDir: AGENT_DIR,
-		ctx: { cwd: target } as any,
+		cwd: target,
 		createSession: createPiSession,
 		limit: args.limit,
 		auditors: args.auditors,

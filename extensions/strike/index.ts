@@ -40,7 +40,15 @@ import {
 	parseScanArgs,
 	runScan,
 } from "./scan/index.ts";
-import { createPiSession } from "./scan/session.ts";
+import { createPiSession } from "./session.ts";
+import {
+	buildValidateQueue,
+	defaultConcurrency,
+	formatValidateReport,
+	parseValidateArgs,
+	runValidate,
+	votersFromPanel,
+} from "./validate/index.ts";
 
 // Read when used rather than at import time. A module-level constant is
 // resolved the instant the file is imported, which makes both of these
@@ -98,6 +106,8 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 	let boardWidth = 100;
 	let scanning = false;
 	let scanAbort: AbortController | undefined;
+	let validating = false;
+	let validateAbort: AbortController | undefined;
 
 	function board(ctx: ExtensionContext): void {
 		if (!run) return;
@@ -229,6 +239,11 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 				return;
 			}
 
+			if (sub === "validate") {
+				await validate(rest, ctx);
+				return;
+			}
+
 			if (sub === "panel") {
 				const lines = Object.entries(panel?.assignments ?? {}).map(
 					([r, m]) => `  ${r}: ${m}`,
@@ -244,9 +259,10 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 			}
 
 			ctx.ui.notify(
-				"usage: /strike [list|show <id>|panel|prepare|auditors|scan]\n" +
+				"usage: /strike [list|show <id>|panel|prepare|auditors|scan|validate]\n" +
 					"  scan [--limit N] [--auditor NAME] [--unit KEY] [--concurrency N]\n" +
-					"       [--resume] [--dry-run]",
+					"       [--resume] [--dry-run]\n" +
+					"  validate [--limit N] [--concurrency N] [--redo] [--dry-run]",
 				"info",
 			);
 		},
@@ -336,7 +352,7 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 				modelId: panel?.assignments.auditor ?? "unknown",
 				model,
 				agentDir: agentDir(),
-				ctx,
+				cwd: ctx.cwd,
 				createSession: createPiSession,
 				limit: args.limit,
 				auditors: args.auditors,
@@ -364,6 +380,119 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 		} finally {
 			scanning = false;
 			scanAbort = undefined;
+			ctx.ui.setStatus("strike", "");
+			board(ctx);
+		}
+	}
+
+	/**
+	 * Run the Validate stage: a panel of blind voters over every finding the
+	 * panel has not already decided.
+	 *
+	 * The panel check runs before the queue is even built, and the dry run
+	 * before it: a validate with no counterpoint model is a self-debate, and a
+	 * user exploring the queue on a machine with no live endpoint should still
+	 * get an answer.
+	 */
+	async function validate(argv: string[], ctx: ExtensionContext): Promise<void> {
+		if (!run) return;
+		if (validating) {
+			ctx.ui.notify("strike: a validate is already running (esc to abort)", "warning");
+			return;
+		}
+
+		const args = parseValidateArgs(argv);
+		for (const u of args.unknown) {
+			ctx.ui.notify(`strike: ${u}`, "warning");
+		}
+		if (args.unknown.length > 0) return;
+
+		const kb = prepared ?? (prepared = prepareRepo(ctx.cwd));
+
+		const voters = panel ? votersFromPanel(panel) : [];
+		if (voters.length === 0) {
+			ctx.ui.notify(
+				"strike: no counterpoint or debater model is live, so Validate cannot run. " +
+					"/strike panel shows what resolved; relaunch strike once a server is up.",
+				"error",
+			);
+			return;
+		}
+
+		const jobs = buildValidateQueue(run.store, voters, {
+			limit: args.limit,
+			redo: args.redo,
+		});
+
+		if (args.dryRun) {
+			const lines = jobs.map(
+				(j) =>
+					`  ${j.voter.role.padEnd(12)} (${j.voter.modelId})  ${j.finding.id}  ` +
+					`${j.finding.bugClass} ${j.finding.file}:${j.finding.line}`,
+				);
+			ctx.ui.notify(
+				[`validate would run ${jobs.length} voter pass(es):`, ...lines.slice(0, 60)].join("\n"),
+				"info",
+			);
+			return;
+		}
+
+		if (jobs.length === 0) {
+			ctx.ui.notify(
+				"strike: nothing to validate — every finding has been decided, or there " +
+					"are no findings yet (run a scan first). Use --redo to re-panel.",
+				"warning",
+			);
+			return;
+		}
+
+		validating = true;
+		validateAbort = new AbortController();
+		stages.validate = { kind: "running", done: 0, total: jobs.length };
+		board(ctx);
+		const voterNames = voters.map((v) => v.modelId).join(" + ");
+		ctx.ui.notify(
+			`strike: panel ${jobs.length} pass(es) over the board with ${voterNames}` +
+				(panel?.degraded ? " — DEGRADED panel, see /strike panel" : ""),
+			"info",
+		);
+
+		try {
+			const report = await runValidate({
+				prepared: kb,
+				store: run.store,
+				voters,
+				degraded: panel?.degraded ?? true,
+				agentDir: agentDir(),
+				cwd: ctx.cwd,
+				createSession: createPiSession,
+				limit: args.limit,
+				concurrency: args.concurrency ?? defaultConcurrency(panel!, voters),
+				redo: args.redo,
+				signal: validateAbort.signal,
+				onProgress: (done, total, label) => {
+					stages.validate = { kind: "running", done, total };
+					ctx.ui.setStatus("strike", `validate ${done}/${total}  ${label}`);
+					board(ctx);
+				},
+			});
+
+			stages.validate = report.aborted
+				? { kind: "failed", reason: "aborted" }
+				: { kind: "done" };
+			logStep("validate", report);
+			for (const line of formatValidateReport(report)) {
+				ctx.ui.notify(
+					`strike: ${line}`,
+					report.failures.length || report.degraded ? "warning" : "info",
+				);
+			}
+		} catch (err) {
+			stages.validate = { kind: "failed", reason: String(err) };
+			ctx.ui.notify(`strike: Validate failed: ${err}`, "error");
+		} finally {
+			validating = false;
+			validateAbort = undefined;
 			ctx.ui.setStatus("strike", "");
 			board(ctx);
 		}
@@ -434,6 +563,7 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 					[
 						"hypothesized",
 						"contested",
+						"survived",
 						"refuted",
 						"deduped",
 						"proven",
@@ -498,10 +628,11 @@ export default function strikeExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", async () => {
-		// Stop handing out new passes. Findings and coverage from the passes that
-		// already finished are on disk, so a scan killed halfway is resumable
+		// Stop handing out new passes. Findings, votes and coverage from the work
+		// that already finished are on disk, so a run killed halfway is resumable
 		// rather than lost.
 		scanAbort?.abort();
+		validateAbort?.abort();
 		run = undefined;
 		panel = undefined;
 	});

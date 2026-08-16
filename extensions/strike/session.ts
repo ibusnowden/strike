@@ -1,9 +1,11 @@
 /**
- * session.ts — the real nested-session factory.
+ * session.ts — the real nested-session factory, shared by every stage.
  *
- * Kept apart from worker.ts so the orchestrator and the pass logic can be tested
- * without pi's runtime, a model, or a SLURM node. Everything pi-specific about
- * running a sub-agent is in this one function; `SessionFactory` is the seam.
+ * Kept apart from the stage workers so the orchestrators and pass logic can be
+ * tested without pi's runtime, a model, or a SLURM node. Everything
+ * pi-specific about running a sub-agent is in this one function; the
+ * `SessionFactory` type in worker.ts is the seam the tests inject a fake
+ * through.
  *
  * The loader flags are not boilerplate:
  *
@@ -11,11 +13,11 @@
  *                     inside its own child, which would re-register every tool
  *                     and re-run session_start
  *   noContextFiles    the target repo's AGENTS.md is written for whoever works
- *                     on that project. An auditor that reads it is taking
+ *                     on that project. A sub-agent that reads it is taking
  *                     instructions from the codebase it is auditing.
- *   appendSystemPrompt: []   without this the loader still appends APPEND_SYSTEM.md
- *                     and the coding agent's instructions land back inside a
- *                     security auditor
+ *   appendSystemPrompt: []   without this the loader still appends
+ *                     APPEND_SYSTEM.md and the coding agent's instructions land
+ *                     back inside a security auditor
  *   noTools: "all"    the child gets EXACTLY the listed customTools: no bash,
  *                     no write, no edit. Structural, not prompted.
  */
@@ -27,7 +29,7 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 
-import type { SessionFactory, SessionLike, SessionSpec } from "./worker.ts";
+import type { SessionFactory, SessionLike, SessionSpec } from "./scan/worker.ts";
 
 export const createPiSession: SessionFactory = async (
 	spec: SessionSpec,

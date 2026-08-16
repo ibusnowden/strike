@@ -81,6 +81,13 @@ export interface Auditor {
  * Report nothing: without explicit permission to come back empty, a model asked
  * to find vulnerabilities in safe code will find them anyway, and precision is
  * how a security tool earns the right to be read at all.
+ *
+ * The strategic-programming passage is different in kind from the rules above
+ * it: an operator-set stance, carried by every agent in this fleet (pi, sun and
+ * dsh get it through their own system prompts), not a rule an auditor is scored
+ * on. It sits after the rules and before the closing instruction so the last
+ * thing an auditor reads is still what to produce. The voter panel carries the
+ * same passage in the same slot.
  */
 const COMMON = `
 You are one auditor inside Strike, a security review system. You are reviewing
@@ -115,6 +122,26 @@ numbers. Rules that apply to every auditor:
 - If the defect turns out to be in a DIFFERENT function you read while checking
   this one, record it there: pass that function's name and a line inside it.
   File it where the fix goes, not where you happened to be standing.
+
+Strategic programming requires an investment mindset. Rather than taking the
+fastest path to finish your current project, you must invest time to improve the
+design of the system. These investments will slow you down a bit in the short
+term, but they will speed you up in the long term.
+
+Some of the investments will be proactive. For example, it's worth taking a
+little extra time to find a simple design for each new class; rather than
+implementing the first idea that comes to mind, try a couple of alternative
+designs and pick the cleanest one. Try to imagine a few ways in which the system
+might need to be changed in the future and make sure that will be easy with your
+design. Writing good documentation is another example of a proactive investment.
+
+Other investments will be reactive. No matter how much you invest up front,
+there will inevitably be mistakes in your design decisions. Over time, these
+mistakes will become obvious. When you discover a design problem, don't just
+ignore it or patch around it; take a little extra time to fix it. If you program
+strategically, you will continually make small improvements to the system
+design. This is the opposite of tactical programming, where you are continually
+adding small bits of complexity that cause problems in the future.
 
 Finish with two or three sentences: what you checked, and what you concluded.
 `.trim();
